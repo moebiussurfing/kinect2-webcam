@@ -9,8 +9,10 @@ FLAGS=(-std=c++20 -O3 -fopenmp -Wall -Wextra)
 
 case "${1:-build}" in
   test)
-    g++ "${FLAGS[@]}" test_effects.cpp -o /tmp/test_effects
-    /tmp/test_effects
+    TEST_BINARY=$(mktemp /tmp/adminaero-effects.XXXXXX)
+    trap 'rm -f "$TEST_BINARY"' EXIT
+    g++ "${FLAGS[@]}" test_effects.cpp -o "$TEST_BINARY"
+    "$TEST_BINARY"
     ;;
   build)
     g++ "${FLAGS[@]}" -I"$FN2/include" kinect2-webcam.cpp -o kinect2-webcam \
