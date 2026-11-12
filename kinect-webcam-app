@@ -24,6 +24,8 @@ VIDEO_DEVICE = "/dev/video10"
 KINECT_USB_ID = ("045e", "02c4")
 REFRESH_SECONDS = 2
 BINARY = Path.home() / ".local" / "bin" / "kinect2-webcam"
+if not BINARY.is_file():
+    BINARY = Path(shutil.which("kinect2-webcam") or "/usr/bin/kinect2-webcam")
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
 WANT_FILE = RUNTIME_DIR / "kinect2-webcam.want"
 PREVIEW_FILE = RUNTIME_DIR / "kinect2-webcam-preview.rgb"
