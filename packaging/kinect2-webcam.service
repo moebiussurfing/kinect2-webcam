@@ -6,6 +6,7 @@ After=graphical-session.target
 ExecStart=%h/.local/bin/kinect2-webcam
 Restart=on-failure
 RestartSec=10
+TimeoutStopSec=5
 
 [Install]
 WantedBy=graphical-session.target

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Service: `TimeoutStopSec=5`. If the Kinect drops off USB the process can ignore SIGTERM; systemd now kills it after 5 s instead of 90 s, so the camera can be restarted quickly.
 - The window has a fixed size (1040 px wide) and is no longer resizable, so tiling shells such as Tiling Shell do not rescale or tile it. Its height is capped to the shortest monitor (minus panels) because a fixed window cannot be shrunk. Dialogs now open as floating modal windows, which is how libadwaita presents them over a non-resizable window.
 - Audio: the mode selector now does everything, with no extra buttons. *Mic + system* (the default) makes apps play into “Compartir en Meet”, adds it to Meet Mix and keeps it audible on your real output; *Mic only* restores the normal routing. The real output is the one you choose in Settings → Sound (Behringer, HDMI, Bluetooth…) and the panel follows it while it is open. Only PipeWire's active default is overridden, so after a restart or a device change the system returns to your real output by itself.
 - Fix: the post-service refresh no longer re-runs on every idle cycle.
