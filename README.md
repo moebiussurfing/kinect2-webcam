@@ -22,6 +22,11 @@ Tested on Ubuntu 26.04 (GNOME, Wayland) with a Kinect v2 at 1920x1080, 30 fps.
   Selecting a preset applies it immediately. Factory recipes combine looks, built-in LUTs and image controls.
 - **Card-style accordion**: coloured icons, rounded cards, plus/minus headers, centered icon badges and 20px body insets.
   Webcam and Look start expanded; Colour LUT, Image and Camera start collapsed.
+- **Audio for video calls**: the Audio card (under Webcam, collapsed by default) drives “Meet Mix”, a virtual
+  microphone made with PipeWire. Pick **Mic only** or **Mic + system** (your default microphone, plus whatever plays
+  into the “Compartir en Meet” sink), mute the microphone and set both levels. It shows the default microphone and
+  output and warns when the default output must change; **Help** explains how to avoid echo in Meet. Requires the
+  `~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf` files (see the sysadmin docs); otherwise the controls are disabled.
 - **20 built-in LUTs**. A LUT stacks with any look. No external LUT file importer in the panel.
 - **Live preview** in the control panel. It does not open the camera device, so a video call
   can use the camera at the same time.

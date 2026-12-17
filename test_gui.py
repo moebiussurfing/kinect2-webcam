@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 os.environ['KINECT_WEBCAM_APP_ID'] = 'local.manu.KinectWebcam.Tests'
@@ -13,6 +14,51 @@ loader = importlib.machinery.SourceFileLoader('kinect_gui', source)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 m = importlib.util.module_from_spec(spec)
 loader.exec_module(m)
+
+
+def fake_audio(**changes):
+    state = {"ready": True, "source_name": "mic", "source_desc": "Desk mic", "sink_name": "hdmi",
+             "sink_desc": "HDMI", "sink_ids": {"hdmi": 7, "compartir_meet": 36},
+             "ids": {"meet_mix": 44, "meet_mix_sink": 45, "compartir_meet": 36, "mic_to_meet_out": 47,
+                     "share_to_meet_out": 51},
+             "mic_percent": 100, "mic_muted": False, "share_percent": 100, "share_muted": True}
+    state.update(changes)
+    return state
+
+
+class AudioFunctionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for key, value in {'AUDIO_STATE_PATH': Path(self.tmp.name) / 'audio.json',
+                           'audio_command': unittest.mock.Mock()}.items():
+            p = patch.object(m, key, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_send_remembers_real_output_and_restore_returns_to_it(self):
+        with patch.object(m, 'read_audio_state', return_value=fake_audio()):
+            m.send_system_sound_to_mix()
+        m.audio_command.assert_called_with('set-default', '36')
+        self.assertEqual(m.read_previous_sink(), 'hdmi')
+        with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet')):
+            m.send_system_sound_to_mix()  # pressing twice must not overwrite the real output
+            self.assertEqual(m.read_previous_sink(), 'hdmi')
+            m.restore_system_output()
+        m.audio_command.assert_called_with('set-default', '7')
+        self.assertIsNone(m.read_previous_sink())
+
+    def test_restore_without_a_valid_previous_output_changes_nothing(self):
+        with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet')):
+            with self.assertRaises(ValueError):
+                m.restore_system_output()
+        m.audio_command.assert_not_called()
+
+    def test_send_refuses_when_meet_mix_is_missing(self):
+        with patch.object(m, 'read_audio_state', return_value={"ready": False}):
+            with self.assertRaises(ValueError):
+                m.send_system_sound_to_mix()
+        m.audio_command.assert_not_called()
 
 
 class StorageTests(unittest.TestCase):
@@ -114,6 +160,9 @@ class PanelTests(unittest.TestCase):
             'CONFIG_PATH': Path(self.tmp.name) / 'camera.conf',
             'service_active': lambda: False, 'service_enabled': lambda: False,
             'kinect_connected': lambda: True,
+            'AUDIO_STATE_PATH': Path(self.tmp.name) / 'audio.json',
+            'read_audio_state': lambda: fake_audio(),
+            'audio_command': unittest.mock.Mock(),
             'list_looks': lambda: m.FALLBACK_LOOKS,
             'list_luts': lambda: m.FALLBACK_LUTS,
         }.items():
@@ -136,12 +185,12 @@ class PanelTests(unittest.TestCase):
         self.win.destroy()
 
     def test_initial_groups_and_no_config_write(self):
-        self.assertEqual([e.get_expanded() for e in self.win.group_expanders], [True, True, False, False, False])
+        self.assertEqual([e.get_expanded() for e in self.win.group_expanders], [True, False, True, False, False, False])
         self.assertFalse(m.CONFIG_PATH.exists())
         self.ctl.assert_not_called()
         for expander in self.win.group_expanders:
             expander.set_expanded(not expander.get_expanded())
-        self.assertEqual([e.get_expanded() for e in self.win.group_expanders], [False, False, True, True, True])
+        self.assertEqual([e.get_expanded() for e in self.win.group_expanders], [False, True, False, True, True, True])
 
     def test_open_starts_camera_but_does_not_enable_login(self):
         with patch.object(self.win, '_run_async') as run:
@@ -244,7 +293,7 @@ class PanelTests(unittest.TestCase):
             self.win.preset_row.set_selected(self.win._preset_entries.index(('user', 'Studio')))
             writer.assert_called_once_with(changed)
         self.assertFalse(hasattr(self.win, 'load_preset_button'))
-        action = self.win.group_expanders[1].toggle.get_parent().get_last_child()
+        action = self.win.group_expanders[2].toggle.get_parent().get_last_child()
         self.assertEqual(action.get_label(), 'Save')
 
     def test_rendered_badges_are_centered_and_controls_have_right_inset(self):
@@ -387,6 +436,72 @@ class PanelTests(unittest.TestCase):
             m.UI_SETTINGS_PATH.write_text(raw)
             self.assertEqual(m.read_ui_settings(), {})
             self.assertEqual(m.UI_SETTINGS_PATH.read_text(), raw)
+
+    def test_audio_section_sits_below_webcam_and_starts_collapsed(self):
+        titles = [s.toggle.get_child().get_first_child().get_next_sibling().get_first_child().get_label()
+                  for s in self.win.group_expanders]
+        self.assertEqual(titles, ['Webcam', 'Audio', 'Look', 'Colour LUT', 'Image', 'Camera'])
+        self.assertFalse(self.win.audio_section.get_expanded())
+        m.audio_command.assert_not_called()  # building the window never touches the audio
+
+    def test_microphone_only_mode_warns_when_output_is_on_compartir(self):
+        self.win._apply_audio_state(fake_audio(sink_name='compartir_meet', sink_desc='Compartir en Meet'))
+        self.assertEqual(self.win.audio_mode_row.get_selected(), 0)
+        self.assertFalse(self.win.system_level_row.get_sensitive())
+        self.assertTrue(self.win.audio_out_icon.get_visible())
+        self.assertEqual(self.win._audio_out_action, 'restore')
+
+    def test_mixed_mode_asks_to_send_system_sound_until_output_is_routed(self):
+        self.win._apply_audio_state(fake_audio(share_muted=False))
+        self.assertEqual(self.win.audio_mode_row.get_selected(), 1)
+        self.assertTrue(self.win.system_level_row.get_sensitive())
+        self.assertEqual(self.win._audio_out_action, 'send')
+        self.assertTrue(self.win.audio_out_icon.get_visible())
+        self.win._apply_audio_state(fake_audio(share_muted=False, sink_name='compartir_meet'))
+        self.assertEqual(self.win._audio_out_action, 'restore')
+        self.assertFalse(self.win.audio_out_icon.get_visible())
+        self.assertIn('Speakers', self.win.audio_out_row.get_subtitle())  # echo warning stays visible
+
+    def test_nothing_to_fix_hides_the_action_button(self):
+        self.win._apply_audio_state(fake_audio())
+        self.assertIsNone(self.win._audio_out_action)
+        self.assertFalse(self.win.audio_out_button.get_visible())
+        self.assertEqual(self.win.audio_out_row.get_subtitle(), 'HDMI')
+
+    def test_mode_switch_unmutes_the_share_path_and_hints_next_step(self):
+        self.win._apply_audio_state(fake_audio())
+        with patch.object(self.win, '_audio_do') as run:
+            self.win.audio_mode_row.set_selected(1)
+        work, hint = run.call_args.args
+        self.assertIn('Send system sound', hint)
+        work()
+        m.audio_command.assert_called_once_with('set-mute', '51', '0')
+
+    def test_applying_state_never_writes_back_to_audio(self):
+        self.win._apply_audio_state(fake_audio(mic_muted=True, mic_percent=60))
+        self.assertFalse(self.win.mic_on_row.get_active())
+        self.assertEqual(self.win.mic_level_row.get_value(), 60)
+        self.assertEqual(self.win._audio_volume_sources, {})
+        m.audio_command.assert_not_called()
+
+    def test_mic_level_is_sent_after_a_pause_and_flushes_on_close(self):
+        self.win._apply_audio_state(fake_audio())
+        with patch.object(self.win, '_audio_do') as run:
+            self.win.mic_level_row.set_value(80)
+            self.assertIn('mic_to_meet_out', self.win._audio_volume_sources)
+            run.assert_not_called()
+            self.win.on_close()  # a pending timer must be removed, not left behind
+        self.assertEqual(self.win._audio_volume_sources, {})
+
+    def test_missing_meet_mix_disables_the_controls_and_explains(self):
+        self.win._apply_audio_state({"ready": False})
+        for row in (self.win.audio_mode_row, self.win.mic_on_row, self.win.mic_level_row, self.win.system_level_row):
+            self.assertFalse(row.get_sensitive())
+        self.assertIn('not found', self.win.audio_mode_row.get_subtitle())
+
+    def test_default_microphone_loop_is_called_out(self):
+        self.win._apply_audio_state(fake_audio(source_name='meet_mix', source_desc='Meet Mix'))
+        self.assertIn('loop', self.win.audio_mic_row.get_subtitle())
 
     def test_default_window_height_has_extra_room(self):
         self.assertEqual(tuple(self.win.get_default_size()), (1040, 1120))

@@ -91,6 +91,96 @@ def list_luts():
     return _list_from_binary("--list-luts", FALLBACK_LUTS)
 
 
+# --- Audio for video calls --------------------------------------------------------------
+# "Meet Mix" is a virtual microphone made by PipeWire config files in
+# ~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf. It always carries the default microphone;
+# whatever is played into the "Compartir en Meet" sink is added to it unless that path is muted.
+SHARE_SINK = "compartir_meet"
+MIX_SOURCE = "meet_mix"
+MIC_STREAM = "mic_to_meet_out"
+SHARE_STREAM = "share_to_meet_out"
+AUDIO_NODES = (MIX_SOURCE, "meet_mix_sink", SHARE_SINK, MIC_STREAM, SHARE_STREAM)
+AUDIO_STATE_PATH = Path.home() / ".config" / "kinect2-webcam-audio.json"
+
+
+def audio_command(*args):
+    """Run wpctl (PipeWire's control tool); raise ValueError if it fails."""
+    result = subprocess.run(["wpctl", *args], capture_output=True, text=True, timeout=3)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "wpctl failed")
+    return result.stdout
+
+
+def _node_level(node_id):
+    """(percent, muted) of a PipeWire node; wpctl prints 'Volume: 0.80' or 'Volume: 0.80 [MUTED]'."""
+    try:
+        out = audio_command("get-volume", str(node_id))
+        return round(float(out.split()[1]) * 100), "[MUTED]" in out
+    except (IndexError, ValueError, OSError, subprocess.SubprocessError):
+        return 100, False
+
+
+def read_audio_state():
+    """Snapshot of the audio routing. ready=False when the Meet Mix nodes do not exist."""
+    try:
+        dump = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=3).stdout
+        objects = json.loads(dump)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"ready": False}
+    nodes, defaults = {}, {}
+    for obj in objects:
+        if obj.get("type") == "PipeWire:Interface:Node":
+            props = obj.get("info", {}).get("props", {})
+            name = props.get("node.name")
+            if name:
+                nodes[name] = {"id": obj["id"], "class": props.get("media.class", ""),
+                               "desc": props.get("node.description") or props.get("node.nick") or name}
+        elif obj.get("type") == "PipeWire:Interface:Metadata" and obj.get("props", {}).get("metadata.name") == "default":
+            for entry in obj.get("metadata", []):
+                if entry.get("key") in ("default.audio.sink", "default.audio.source") and isinstance(entry.get("value"), dict):
+                    defaults[entry["key"]] = entry["value"].get("name")
+    state = {"ready": all(name in nodes for name in AUDIO_NODES),
+             "source_name": defaults.get("default.audio.source"), "sink_name": defaults.get("default.audio.sink"),
+             "sink_ids": {n: v["id"] for n, v in nodes.items() if v["class"] == "Audio/Sink"}}
+    for kind in ("source", "sink"):
+        info = nodes.get(state[kind + "_name"])
+        state[kind + "_desc"] = info["desc"] if info else None
+    if state["ready"]:
+        state["ids"] = {name: nodes[name]["id"] for name in AUDIO_NODES}
+        state["mic_percent"], state["mic_muted"] = _node_level(nodes[MIC_STREAM]["id"])
+        state["share_percent"], state["share_muted"] = _node_level(nodes[SHARE_STREAM]["id"])
+    return state
+
+
+def read_previous_sink():
+    try:
+        data = json.loads(AUDIO_STATE_PATH.read_text())
+        if data.get("version") == 1 and isinstance(data.get("previous_sink"), str):
+            return data["previous_sink"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def send_system_sound_to_mix():
+    """Make "Compartir en Meet" the default output, remembering the real one to restore later."""
+    state = read_audio_state()
+    if not state["ready"]:
+        raise ValueError("“Meet Mix” is not available.")
+    if state["sink_name"] != SHARE_SINK and state["sink_name"]:
+        write_json_atomic(AUDIO_STATE_PATH, {"version": 1, "previous_sink": state["sink_name"]})
+    audio_command("set-default", str(state["ids"][SHARE_SINK]))
+
+
+def restore_system_output():
+    state = read_audio_state()
+    previous = read_previous_sink()
+    if previous not in state.get("sink_ids", {}) or previous == SHARE_SINK:
+        raise ValueError("The previous output is not available. Pick one in Settings → Sound.")
+    audio_command("set-default", str(state["sink_ids"][previous]))
+    AUDIO_STATE_PATH.unlink(missing_ok=True)
+
+
 CONFIG_PATH = Path.home() / ".config" / "kinect2-webcam.conf"
 DEFAULTS = {
     "exposure": -1.0, "gamma": 1.0, "mirror": 1.0,
@@ -285,6 +375,7 @@ SECTION_CSS = """
 .section-toggle:checked:hover { background-color: alpha(@window_fg_color, .05); }
 .section-badge { min-width: 36px; min-height: 36px; border-radius: 11px; }
 .section-webcam .section-badge { background: alpha(#27ae80, .16); color: #27ae80; }
+.section-audio .section-badge { background: alpha(#2bbbc4, .16); color: #2bbbc4; }
 .section-look .section-badge { background: alpha(#a474e8, .16); color: #a474e8; }
 .section-lut .section-badge { background: alpha(#e6a245, .16); color: #e6a245; }
 .section-image .section-badge { background: alpha(#479fd7, .16); color: #479fd7; }
@@ -418,6 +509,11 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="Kinect Webcam", default_width=1040, default_height=1120)
         self._syncing = False
         self._apply_source = 0
+        self._audio_syncing = False
+        self._audio_busy = False
+        self._audio_state = None
+        self._audio_out_action = None
+        self._audio_volume_sources = {}
         theme = read_ui_settings().get("theme")
         if theme:
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK if theme == "dark" else Adw.ColorScheme.FORCE_LIGHT)
@@ -461,6 +557,40 @@ class Window(Adw.ApplicationWindow):
         webcam_group = Adw.PreferencesGroup(title="Webcam")
         for row in (self.active_row, self.login_row, self.sensor_row):
             webcam_group.add(row)
+
+        # --- Audio (Meet Mix virtual microphone) -----------------------------------------
+        self.audio_mode_row = Adw.ComboRow(title="Meet receives", subtitle="What the other people hear from you")
+        self.audio_mode_row.set_model(Gtk.StringList.new(["Mic only", "Mic + system"]))
+        self.audio_mode_row.set_tooltip_text(
+            "In Google Meet choose “Meet Mix” as the microphone once; this switch decides what goes into it.\n"
+            "• Mic only: just your default microphone.\n"
+            "• Mic + system: also the sound sent to “Compartir en Meet” (music, videos…).")
+        self.mic_on_row = Adw.SwitchRow(title="Microphone on", subtitle="Your default microphone goes into Meet Mix")
+        self.mic_on_row.set_tooltip_text("Turn off to mute your voice while keeping the system sound.")
+        self.mic_level_row = self._spin("Microphone level", "Volume of your voice in the mix (%).", 100, 0, 150, 5, 0)
+        self.mic_level_row.set_tooltip_text("100 = unchanged. Does not change your system microphone volume.")
+        self.system_level_row = self._spin("System sound level", "Volume of the shared sound in the mix (%).", 100, 0, 150, 5, 0)
+        self.system_level_row.set_tooltip_text("Only used in “Mic + system”. Lower it so your voice stays clear.")
+        self.audio_mic_row = Adw.ActionRow(title="Default microphone", subtitle="…")
+        self.audio_mic_row.set_tooltip_text("This is the microphone mixed into Meet Mix. To change it: Settings → Sound → Input.")
+        self.audio_out_row = Adw.ActionRow(title="Default output", subtitle="…")
+        self.audio_out_row.set_subtitle_lines(0)
+        self.audio_out_icon = Gtk.Image(icon_name="dialog-warning-symbolic", visible=False)
+        self.audio_out_row.add_prefix(self.audio_out_icon)
+        self.audio_out_button = Adw.ButtonRow(title="…", visible=False)  # own row: keeps the long text readable
+        self.audio_out_button.connect("activated", self.on_audio_out_clicked)
+        audio_group = Adw.PreferencesGroup(title="Audio")
+        audio_help = Gtk.Button(label="Help", valign=Gtk.Align.CENTER,
+                                tooltip_text="How to use Meet Mix and avoid echo in video calls")
+        audio_help.connect("clicked", self.on_audio_help)
+        audio_group.set_header_suffix(audio_help)
+        for row in (self.audio_mode_row, self.mic_on_row, self.mic_level_row, self.system_level_row,
+                    self.audio_mic_row, self.audio_out_row, self.audio_out_button):
+            audio_group.add(row)
+        self.audio_mode_row.connect("notify::selected", self.on_audio_mode_changed)
+        self.mic_on_row.connect("notify::active", self.on_audio_mic_toggled)
+        self.mic_level_row.connect("notify::value", lambda *_: self._audio_volume_later(MIC_STREAM, self.mic_level_row))
+        self.system_level_row.connect("notify::value", lambda *_: self._audio_volume_later(SHARE_STREAM, self.system_level_row))
 
         # --- Look ------------------------------------------------------------------------
         self.look_row = Adw.ComboRow(title="Look", subtitle="Film, video and cinema styles")
@@ -550,13 +680,17 @@ class Window(Adw.ApplicationWindow):
         self.group_expanders = []
         sections = [
             (webcam_group, "Stream & startup", "camera-web-symbolic", "webcam"),
+            (audio_group, "Microphone for video calls", "audio-input-microphone-symbolic", "audio"),
             (look_group, "20 factory + your presets", "applications-graphics-symbolic", "look"),
             (lut_group, "Built-in colour grades", "color-select-symbolic", "lut"),
             (image_group, "Light & colour", "display-brightness-symbolic", "image"),
             (camera_group, "Exposure & sensor", "camera-photo-symbolic", "camera"),
         ]
-        for index, (group, subtitle, icon, style) in enumerate(sections):
-            section = ControlSection(group.get_title(), subtitle, icon, style, group, expanded=index < 2)
+        for group, subtitle, icon, style in sections:
+            section = ControlSection(group.get_title(), subtitle, icon, style, group, expanded=style in ("webcam", "look"))
+            if style == "audio":
+                self.audio_section = section
+                section.toggle.connect("toggled", lambda *_: self.refresh_audio())
             if style == "look":
                 section.body.append(self.preset_actions)
             self.group_expanders.append(section)
@@ -623,6 +757,8 @@ class Window(Adw.ApplicationWindow):
                 self.preview_note.set_label("Webcam is off.\nTurn it on to see the preview.")
             else:
                 self.preview_note.set_label("Preview is off.")
+        if self._audio_state is None or self.audio_section.get_expanded():
+            self.refresh_audio()  # collapsed section: no polling after the first read
         return True
 
     def _run_async(self, *args):
@@ -673,9 +809,159 @@ class Window(Adw.ApplicationWindow):
         write_config(self._collect())
         return False
 
-    def _message(self, message):
-        self.toasts.add_toast(Adw.Toast(title=message))
+    def _message(self, message, timeout=5):
+        self.toasts.add_toast(Adw.Toast(title=message, timeout=timeout))
         return False
+
+    # --- Audio ----------------------------------------------------------------------------
+    def refresh_audio(self):
+        if not self._audio_busy:  # one query at a time; the result is applied on the main loop
+            self._audio_busy = True
+            threading.Thread(target=lambda: GLib.idle_add(self._apply_audio_state, read_audio_state()),
+                             daemon=True).start()
+        return False
+
+    def _apply_audio_state(self, state):
+        self._audio_busy = False
+        self._audio_state = state
+        ready = state["ready"]
+        self._audio_syncing = True
+        try:
+            for row in (self.audio_mode_row, self.mic_on_row, self.mic_level_row, self.system_level_row):
+                row.set_sensitive(ready)
+            if not ready:
+                self.audio_mode_row.set_subtitle("“Meet Mix” not found. Press Help for the PipeWire setup.")
+                self.audio_mic_row.set_subtitle("Unknown")
+                self.audio_out_row.set_subtitle("Unknown")
+                self.audio_out_icon.set_visible(False)
+                self.audio_out_button.set_visible(False)
+                self._audio_out_action = None
+                return False
+            mix = not state["share_muted"]
+            self.audio_mode_row.set_subtitle("What the other people hear from you")
+            self.audio_mode_row.set_selected(1 if mix else 0)
+            self.mic_on_row.set_active(not state["mic_muted"])
+            if MIC_STREAM not in self._audio_volume_sources:
+                self.mic_level_row.set_value(state["mic_percent"])
+            if SHARE_STREAM not in self._audio_volume_sources:
+                self.system_level_row.set_value(state["share_percent"])
+            self.system_level_row.set_sensitive(mix)
+            if state["source_name"] == MIX_SOURCE:
+                self.audio_mic_row.set_subtitle("⚠ “Meet Mix” is the default microphone, which makes a loop. "
+                                                "Pick your real microphone in Settings → Sound.")
+            else:
+                self.audio_mic_row.set_subtitle(state["source_desc"] or "None")
+            sink = state["sink_desc"] or "None"
+            on_share = state["sink_name"] == SHARE_SINK
+            if mix and not on_share:
+                text, action, label = (f"The system sound plays through “{sink}”, so Meet cannot hear it.", "send",
+                                       "Send system sound to Meet Mix")
+            elif mix:
+                text, action, label = ("System sound goes to Meet Mix and to your speakers. In Meet, set Speakers to your "
+                                       "real output (not Default) or people will hear themselves.", "restore", "Restore output")
+            elif on_share:
+                text, action, label = ("The system sound goes to “Compartir en Meet”, but this mode does not send it to Meet.",
+                                       "restore", "Restore output")
+            else:
+                text, action, label = (sink, None, None)
+            self.audio_out_row.set_subtitle(text)
+            self.audio_out_icon.set_visible(action == "send" or (action == "restore" and not mix))
+            self._audio_out_action = action
+            self.audio_out_button.set_visible(action is not None)
+            if label:
+                self.audio_out_button.set_title(label)
+                self.audio_out_button.set_tooltip_text(
+                    "Makes “Compartir en Meet” the default output. You still hear everything on your speakers."
+                    if action == "send" else "Goes back to the output you were using before.")
+            self.audio_out_row.set_tooltip_text(
+                "The output where apps play by default. Only what plays into “Compartir en Meet” can be added to Meet Mix.")
+        finally:
+            self._audio_syncing = False
+        return False
+
+    def _audio_do(self, work, message=None):
+        def run():
+            try:
+                work()
+                if message:
+                    GLib.idle_add(self._message, message, 10)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                GLib.idle_add(self._message, f"Audio: {exc}", 10)
+            GLib.idle_add(self.refresh_audio)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _audio_ready(self):
+        return not self._audio_syncing and self._audio_state is not None and self._audio_state["ready"]
+
+    def on_audio_mode_changed(self, *_args):
+        if not self._audio_ready():
+            return
+        state, mix = self._audio_state, self.audio_mode_row.get_selected() == 1
+        on_share = state["sink_name"] == SHARE_SINK
+        hint = None
+        if mix and not on_share:
+            hint = "Now press “Send system sound to Meet Mix” so Meet can hear your system."
+        elif not mix and on_share:
+            hint = "Microphone only: you can press “Restore output”."
+        node = str(state["ids"][SHARE_STREAM])
+        self._audio_do(lambda: audio_command("set-mute", node, "0" if mix else "1"), hint)
+
+    def on_audio_mic_toggled(self, *_args):
+        if self._audio_ready():
+            node, muted = str(self._audio_state["ids"][MIC_STREAM]), not self.mic_on_row.get_active()
+            self._audio_do(lambda: audio_command("set-mute", node, "1" if muted else "0"))
+
+    def _audio_volume_later(self, stream, row):
+        if not self._audio_ready():
+            return
+        if stream in self._audio_volume_sources:
+            GLib.source_remove(self._audio_volume_sources[stream])
+
+        def apply():
+            self._audio_volume_sources.pop(stream, None)
+            if self._audio_state and self._audio_state["ready"]:
+                node, level = str(self._audio_state["ids"][stream]), f"{row.get_value() / 100:.2f}"
+                self._audio_do(lambda: audio_command("set-volume", node, level))
+            return False
+
+        self._audio_volume_sources[stream] = GLib.timeout_add(250, apply)
+
+    def on_audio_out_clicked(self, _button):
+        if self._audio_out_action == "send":
+            self._audio_do(send_system_sound_to_mix,
+                           "System sound now goes to Meet Mix. In Meet, set Speakers to your real output "
+                           "(not Default), or people will hear themselves.")
+        elif self._audio_out_action == "restore":
+            self._audio_do(restore_system_output, "Default output restored.")
+
+    def on_audio_help(self, _button):
+        dialog = Adw.AlertDialog(
+            heading="Audio for video calls",
+            body=("“Meet Mix” is a virtual microphone. In Google Meet → Settings → Audio, choose it as Microphone once.\n\n"
+                  "• Mic only: Meet hears your default microphone (Settings → Sound → Input).\n"
+                  "• Mic + system: Meet also hears what plays through the default output. Press "
+                  "“Send system sound to Meet Mix” (it makes “Compartir en Meet” the default output; you still hear it "
+                  "on your speakers) and “Restore output” when you finish.\n\n"
+                  "Avoid echo: in Meet → Settings → Audio set Speakers to your real output (for example HDMI), not "
+                  "“Default”. Otherwise the other people’s voices are mixed back in and they hear themselves.\n\n"
+                  "Only one app: leave the default output alone and, in the volume control (Playback tab), send just "
+                  "that app to “Compartir en Meet”.\n\n"
+                  "If the controls are disabled, the PipeWire files ~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf "
+                  "are missing; restart PipeWire after restoring them."))
+        dialog.add_response("close", "Close")
+        dialog.add_response("mixer", "Open volume control")
+        dialog.set_default_response("close")
+        dialog.set_close_response("close")
+
+        def response(_dialog, choice):
+            if choice == "mixer":
+                try:
+                    subprocess.Popen(["pavucontrol"])
+                except OSError as exc:
+                    self._message(f"Could not open the volume control: {exc}")
+
+        dialog.connect("response", response)
+        dialog.present(self)
 
     def _reload_presets(self, selected=None):
         # Model replacement/Save must never autoload a transient or newly saved entry.
@@ -861,6 +1147,9 @@ class Window(Adw.ApplicationWindow):
             GLib.source_remove(self._refresh_source)
             self._refresh_source = 0
         self.preview.stop()
+        for source in self._audio_volume_sources.values():
+            GLib.source_remove(source)
+        self._audio_volume_sources.clear()
         if self._theme_signal:
             Adw.StyleManager.get_default().disconnect(self._theme_signal)
             self._theme_signal = 0
