@@ -17,66 +17,94 @@ loader.exec_module(m)
 
 
 def fake_audio(**changes):
-    state = {"ready": True, "source_name": "mic", "source_desc": "Desk mic", "sink_name": "hdmi",
-             "sink_desc": "HDMI", "sink_ids": {"hdmi": 7, "compartir_meet": 36},
+    """A Meet Mix system already routed for "mix" mode: default = Compartir, speakers pinned to hdmi."""
+    state = {"ready": True, "source_name": "mic", "source_desc": "Desk mic", "sink_name": "compartir_meet",
+             "sink_desc": "Compartir en Meet", "real_sink": "hdmi", "real_desc": "HDMI",
+             "sink_ids": {"hdmi": 7, "bt": 8, "compartir_meet": 36},
              "ids": {"meet_mix": 44, "meet_mix_sink": 45, "compartir_meet": 36, "mic_to_meet_out": 47,
                      "share_to_meet_out": 51, "share_to_me_out": 53},
-             "speakers_loop": False,
-             "mic_percent": 100, "mic_muted": False, "share_percent": 100, "share_muted": True}
+             "speakers_pin": "hdmi", "mic_percent": 100, "mic_muted": False, "share_percent": 100,
+             "share_muted": False}
     state.update(changes)
     return state
+
+
+def plain_audio(**changes):
+    """The same system in its normal state: output on hdmi, nothing routed, share path muted."""
+    base = {"sink_name": "hdmi", "sink_desc": "HDMI", "speakers_pin": None, "share_muted": True}
+    return fake_audio(**{**base, **changes})
 
 
 class AudioFunctionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.order = unittest.mock.Mock()
         for key, value in {'AUDIO_STATE_PATH': Path(self.tmp.name) / 'audio.json',
-                           'audio_command': unittest.mock.Mock(),
-                           'audio_metadata': unittest.mock.Mock()}.items():
+                           'audio_command': unittest.mock.Mock(side_effect=lambda *a: self.order.command(*a)),
+                           'audio_metadata': unittest.mock.Mock(side_effect=lambda *a: self.order.metadata(*a))}.items():
             p = patch.object(m, key, value)
             p.start()
             self.addCleanup(p.stop)
 
-    def test_send_remembers_real_output_and_restore_returns_to_it(self):
-        with patch.object(m, 'read_audio_state', return_value=fake_audio()):
-            m.send_system_sound_to_mix()
-        m.audio_metadata.assert_called_once_with('53', 'target.object', 'hdmi')  # speakers keep playing on hdmi
-        m.audio_command.assert_called_with('set-default', '36')
-        self.assertEqual(m.read_previous_sink(), 'hdmi')
-        with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet')):
-            m.send_system_sound_to_mix()  # pressing twice must not overwrite the real output
-            self.assertEqual(m.read_previous_sink(), 'hdmi')
-            m.restore_system_output()
-        m.audio_command.assert_called_with('set-default', '7')
-        m.audio_metadata.assert_called_with('-d', '53', 'target.object')  # loop follows the default again
-        self.assertIsNone(m.read_previous_sink())
+    def reconcile(self, mode, state):
+        with patch.object(m, 'read_audio_state', return_value=state):
+            m.reconcile_audio(mode)
 
-    def test_restore_without_a_valid_previous_output_changes_nothing(self):
-        with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet')):
-            with self.assertRaises(ValueError):
-                m.restore_system_output()
-        m.audio_command.assert_not_called()
+    def test_mix_pins_the_speakers_then_switches_the_default_then_unmutes(self):
+        self.reconcile('mix', plain_audio())
+        self.assertEqual(self.order.mock_calls, [
+            unittest.mock.call.metadata('53', 'target.object', 'hdmi'),
+            unittest.mock.call.metadata('0', 'default.audio.sink', '{"name": "compartir_meet"}', 'Spa:String:JSON'),
+            unittest.mock.call.command('set-mute', '51', '0')])
 
-    def test_speakers_are_pinned_before_the_default_output_changes(self):
-        order = unittest.mock.Mock()
-        m.audio_metadata.side_effect = lambda *a: order.pin(*a)
-        m.audio_command.side_effect = lambda *a: order.default(*a)
-        with patch.object(m, 'read_audio_state', return_value=fake_audio()):
-            m.send_system_sound_to_mix()
-        self.assertEqual([c[0] for c in order.mock_calls], ['pin', 'default'])
+    def test_mix_follows_the_output_selected_in_the_system(self):
+        # The user picked Bluetooth: it is now the configured and active output, the pin still says hdmi.
+        self.reconcile('mix', plain_audio(sink_name='bt', sink_desc='BT', real_sink='bt', real_desc='BT',
+                                          speakers_pin='hdmi', share_muted=False))
+        self.assertEqual(self.order.mock_calls[0], unittest.mock.call.metadata('53', 'target.object', 'bt'))
+        self.assertEqual(self.order.mock_calls[1].args[2], '{"name": "compartir_meet"}')
+        self.assertEqual(len(self.order.mock_calls), 2)
 
-    def test_repin_fixes_a_silent_speakers_loop_from_the_saved_output(self):
-        m.write_json_atomic(m.AUDIO_STATE_PATH, {"version": 1, "previous_sink": "hdmi"})
-        with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet', speakers_loop=True)):
-            m.repin_speakers()
-        m.audio_metadata.assert_called_once_with('53', 'target.object', 'hdmi')
+    def test_mic_mode_returns_the_default_to_the_real_output_and_releases_the_pin(self):
+        self.reconcile('mic', fake_audio())
+        self.assertEqual(self.order.mock_calls, [
+            unittest.mock.call.metadata('0', 'default.audio.sink', '{"name": "hdmi"}', 'Spa:String:JSON'),
+            unittest.mock.call.metadata('-d', '53', 'target.object'),
+            unittest.mock.call.command('set-mute', '51', '1')])
 
-    def test_send_refuses_when_meet_mix_is_missing(self):
-        with patch.object(m, 'read_audio_state', return_value={"ready": False}):
-            with self.assertRaises(ValueError):
-                m.send_system_sound_to_mix()
-        m.audio_command.assert_not_called()
+    def test_reconcile_changes_nothing_when_already_in_sync(self):
+        self.reconcile('mix', fake_audio())
+        self.reconcile('mic', plain_audio())
+        self.assertEqual(self.order.mock_calls, [])
+
+    def test_in_sync_rules(self):
+        self.assertTrue(m.audio_in_sync(fake_audio(), 'mix'))
+        self.assertFalse(m.audio_in_sync(plain_audio(), 'mix'))
+        self.assertFalse(m.audio_in_sync(fake_audio(speakers_pin=None), 'mix'))  # would feed itself: silent speakers
+        self.assertFalse(m.audio_in_sync(fake_audio(share_muted=True), 'mix'))
+        self.assertTrue(m.audio_in_sync(plain_audio(), 'mic'))
+        self.assertFalse(m.audio_in_sync(fake_audio(), 'mic'))
+        self.assertTrue(m.audio_in_sync({'ready': False}, 'mix'))
+        self.assertTrue(m.audio_in_sync(fake_audio(real_sink=None, real_desc=None, sink_name='x'), 'mix'))
+
+    def test_missing_meet_mix_or_real_output_changes_nothing(self):
+        with self.assertRaises(ValueError):
+            self.reconcile('mix', {'ready': False})
+        with self.assertRaises(ValueError):
+            self.reconcile('mix', plain_audio(real_sink=None, real_desc=None))
+        self.assertEqual(self.order.mock_calls, [])
+
+    def test_mode_defaults_to_mix_and_is_saved(self):
+        self.assertEqual(m.read_audio_mode(), 'mix')
+        m.save_audio_mode('mic')
+        self.assertEqual(m.read_audio_mode(), 'mic')
+        with self.assertRaises(ValueError):
+            m.save_audio_mode('other')
+        m.AUDIO_STATE_PATH.write_text('{"version": 1, "mode": "weird"}')
+        self.assertEqual(m.read_audio_mode(), 'mix')
+        m.AUDIO_STATE_PATH.write_text('not json')
+        self.assertEqual(m.read_audio_mode(), 'mix')
 
 
 class StorageTests(unittest.TestCase):
@@ -462,50 +490,71 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(titles, ['Webcam', 'Audio', 'Look', 'Colour LUT', 'Image', 'Camera'])
         self.assertFalse(self.win.audio_section.get_expanded())
         m.audio_command.assert_not_called()  # building the window never touches the audio
+        m.audio_metadata.assert_not_called()
 
-    def test_microphone_only_mode_warns_when_output_is_on_compartir(self):
-        self.win._apply_audio_state(fake_audio(sink_name='compartir_meet', sink_desc='Compartir en Meet'))
-        self.assertEqual(self.win.audio_mode_row.get_selected(), 0)
-        self.assertFalse(self.win.system_level_row.get_sensitive())
-        self.assertTrue(self.win.audio_out_icon.get_visible())
-        self.assertEqual(self.win._audio_out_action, 'restore')
-
-    def test_mixed_mode_asks_to_send_system_sound_until_output_is_routed(self):
-        self.win._apply_audio_state(fake_audio(share_muted=False))
+    def test_mic_plus_system_is_the_default_mode(self):
+        self.assertEqual(self.win._audio_mode, 'mix')
         self.assertEqual(self.win.audio_mode_row.get_selected(), 1)
+
+    def test_state_already_routed_starts_no_background_work(self):
+        with patch.object(self.win, '_reconcile_async') as route:
+            self.win._apply_audio_state(fake_audio())
+        route.assert_not_called()
         self.assertTrue(self.win.system_level_row.get_sensitive())
-        self.assertEqual(self.win._audio_out_action, 'send')
-        self.assertTrue(self.win.audio_out_icon.get_visible())
-        self.win._apply_audio_state(fake_audio(share_muted=False, sink_name='compartir_meet'))
-        self.assertEqual(self.win._audio_out_action, 'restore')
-        self.assertFalse(self.win.audio_out_icon.get_visible())
-        self.assertIn('Speakers', self.win.audio_out_row.get_subtitle())  # echo warning stays visible
 
-    def test_self_looping_speakers_are_repaired_once(self):
-        state = fake_audio(share_muted=False, sink_name='compartir_meet', speakers_loop=True)
-        with patch.object(self.win, '_audio_do') as run:
-            self.win._apply_audio_state(state)
-            self.win._apply_audio_state(state)  # refresh runs every 2 s: do not repeat the repair
-        run.assert_called_once_with(m.repin_speakers)
-        with patch.object(self.win, '_audio_do') as run:
-            self.win._apply_audio_state({**state, 'speakers_loop': False})
-            self.win._apply_audio_state(state)  # a later loop is repaired again
-        run.assert_called_once_with(m.repin_speakers)
+    def test_out_of_sync_state_is_routed_automatically_in_mix_mode(self):
+        with patch.object(self.win, '_reconcile_async') as route:
+            self.win._apply_audio_state(plain_audio())  # e.g. the panel was just opened
+            self.win._apply_audio_state(plain_audio(sink_name='bt', real_sink='bt', real_desc='BT'))  # new output chosen
+        self.assertEqual(route.call_count, 2)
 
-    def test_nothing_to_fix_hides_the_action_button(self):
+    def test_reconcile_runs_the_audio_once_and_cools_down_after_a_failure(self):
+        self.win._audio_retry_after = 0
+        with patch.object(m, 'reconcile_audio', side_effect=ValueError('boom')) as work, \
+                patch.object(m.threading, 'Thread') as thread:
+            self.win._reconcile_async()
+            self.win._reconcile_async()  # already running: ignored
+            self.assertEqual(thread.call_count, 1)
+            thread.call_args.kwargs['target']()  # run the worker inline
+        work.assert_called_once_with('mix')
+        self.win._audio_reconciling = False
+        self.win._audio_failed('boom')
+        with patch.object(m.threading, 'Thread') as thread:
+            self.win._reconcile_async()  # inside the 30 s cooldown
+        thread.assert_not_called()
+
+    def test_mode_switch_saves_the_choice_and_routes_back_to_normal(self):
         self.win._apply_audio_state(fake_audio())
-        self.assertIsNone(self.win._audio_out_action)
-        self.assertFalse(self.win.audio_out_button.get_visible())
-        self.assertEqual(self.win.audio_out_row.get_subtitle(), 'HDMI')
+        with patch.object(self.win, '_audio_do') as run:
+            self.win.audio_mode_row.set_selected(0)
+        self.assertEqual(m.read_audio_mode(), 'mic')
+        self.assertEqual(self.win._audio_mode, 'mic')
+        self.assertFalse(self.win.system_level_row.get_sensitive())
+        work, hint = run.call_args.args
+        self.assertIn('normally', hint)
+        with patch.object(m, 'read_audio_state', return_value=fake_audio()):
+            work()
+        m.audio_metadata.assert_any_call('0', 'default.audio.sink', '{"name": "hdmi"}', 'Spa:String:JSON')
 
-    def test_mode_switch_unmutes_the_share_path_and_hints_next_step(self):
-        self.win._apply_audio_state(fake_audio())
+    def test_switching_to_mix_warns_about_meet_speakers(self):
+        self.win._audio_mode = 'mic'
+        m.save_audio_mode('mic')
+        self.win._apply_audio_state(plain_audio())
         with patch.object(self.win, '_audio_do') as run:
             self.win.audio_mode_row.set_selected(1)
-        work, hint = run.call_args.args
-        self.assertIn('Send system sound', hint)
-        work()
-        m.audio_command.assert_called_once_with('set-mute', '51', '0')
+        self.assertEqual(m.read_audio_mode(), 'mix')
+        self.assertIn('Speakers', run.call_args.args[1])
+
+    def test_output_row_names_the_real_device_and_warns_about_echo_in_mix_mode(self):
+        self.win._apply_audio_state(fake_audio(real_desc='Behringer UMC202HD'))
+        text = self.win.audio_out_row.get_subtitle()
+        self.assertIn('Behringer UMC202HD', text)
+        self.assertIn('Speakers', text)
+        self.assertTrue(self.win.audio_out_icon.get_visible())
+        self.win._audio_mode = 'mic'
+        self.win._apply_audio_state(plain_audio())
+        self.assertIn('normally on “HDMI”', self.win.audio_out_row.get_subtitle())
+        self.assertFalse(self.win.audio_out_icon.get_visible())
 
     def test_applying_state_never_writes_back_to_audio(self):
         self.win._apply_audio_state(fake_audio(mic_muted=True, mic_percent=60))
@@ -513,6 +562,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.win.mic_level_row.get_value(), 60)
         self.assertEqual(self.win._audio_volume_sources, {})
         m.audio_command.assert_not_called()
+        m.audio_metadata.assert_not_called()
 
     def test_mic_level_is_sent_after_a_pause_and_flushes_on_close(self):
         self.win._apply_audio_state(fake_audio())
@@ -524,7 +574,9 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.win._audio_volume_sources, {})
 
     def test_missing_meet_mix_disables_the_controls_and_explains(self):
-        self.win._apply_audio_state({"ready": False})
+        with patch.object(self.win, '_reconcile_async') as route:
+            self.win._apply_audio_state({"ready": False})
+        route.assert_not_called()
         for row in (self.win.audio_mode_row, self.win.mic_on_row, self.win.mic_level_row, self.win.system_level_row):
             self.assertFalse(row.get_sensitive())
         self.assertIn('not found', self.win.audio_mode_row.get_subtitle())

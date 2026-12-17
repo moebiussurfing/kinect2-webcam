@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Audio: in *Mic + system* the system sound now keeps playing on your speakers. “Send system sound to Meet Mix” pins the speakers loop to your real output before changing the default output, “Restore output” releases it, and a loop left pointing at itself (for example after restarting PipeWire) is repaired automatically.
+- Audio: the mode selector now does everything, with no extra buttons. *Mic + system* (the default) makes apps play into “Compartir en Meet”, adds it to Meet Mix and keeps it audible on your real output; *Mic only* restores the normal routing. The real output is the one you choose in Settings → Sound (Behringer, HDMI, Bluetooth…) and the panel follows it while it is open. Only PipeWire's active default is overridden, so after a restart or a device change the system returns to your real output by itself.
 - Fix: the post-service refresh no longer re-runs on every idle cycle.
-- New **Audio** card under Webcam to drive the “Meet Mix” virtual microphone (PipeWire): choose *Mic only* or *Mic + system*, mute the microphone, set both levels, and see which microphone and output are the defaults. Warnings and tooltips say when the default output must change (one-click “Send system sound to Meet Mix” / “Restore output”), and Help explains how to avoid echo in Meet. The card starts collapsed. Needs the `~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf` files; without them the controls are disabled and say so.
+- New **Audio** card under Webcam to drive the “Meet Mix” virtual microphone (PipeWire): *Mic only* or *Mic + system*, mute the microphone, set both levels, and see the default microphone and where the system sound plays. Tooltips and a Help dialog explain how to avoid echo in Meet. The card starts collapsed. Needs the `~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf` files; without them the controls are disabled and say so.
 - Increase the initial panel height from 1040 to 1120 pixels so the default controls fit without manual resizing.
 
 ## v1.0 — 2026-10-23
