@@ -99,7 +99,8 @@ SHARE_SINK = "compartir_meet"
 MIX_SOURCE = "meet_mix"
 MIC_STREAM = "mic_to_meet_out"
 SHARE_STREAM = "share_to_meet_out"
-AUDIO_NODES = (MIX_SOURCE, "meet_mix_sink", SHARE_SINK, MIC_STREAM, SHARE_STREAM)
+SPEAKERS_STREAM = "share_to_me_out"  # plays "Compartir en Meet" on the speakers; follows the default output unless pinned
+AUDIO_NODES = (MIX_SOURCE, "meet_mix_sink", SHARE_SINK, MIC_STREAM, SHARE_STREAM, SPEAKERS_STREAM)
 AUDIO_STATE_PATH = Path.home() / ".config" / "kinect2-webcam-audio.json"
 
 
@@ -109,6 +110,13 @@ def audio_command(*args):
     if result.returncode:
         raise ValueError(result.stderr.strip() or "wpctl failed")
     return result.stdout
+
+
+def audio_metadata(*args):
+    """pw-metadata on the 'default' metadata: pins (or releases) where a stream plays."""
+    result = subprocess.run(["pw-metadata", "-n", "default", *args], capture_output=True, text=True, timeout=3)
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "pw-metadata failed")
 
 
 def _node_level(node_id):
@@ -127,7 +135,7 @@ def read_audio_state():
         objects = json.loads(dump)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {"ready": False}
-    nodes, defaults = {}, {}
+    nodes, defaults, links = {}, {}, []
     for obj in objects:
         if obj.get("type") == "PipeWire:Interface:Node":
             props = obj.get("info", {}).get("props", {})
@@ -135,6 +143,9 @@ def read_audio_state():
             if name:
                 nodes[name] = {"id": obj["id"], "class": props.get("media.class", ""),
                                "desc": props.get("node.description") or props.get("node.nick") or name}
+        elif obj.get("type") == "PipeWire:Interface:Link":
+            info = obj.get("info", {})
+            links.append((info.get("output-node-id"), info.get("input-node-id")))
         elif obj.get("type") == "PipeWire:Interface:Metadata" and obj.get("props", {}).get("metadata.name") == "default":
             for entry in obj.get("metadata", []):
                 if entry.get("key") in ("default.audio.sink", "default.audio.source") and isinstance(entry.get("value"), dict):
@@ -147,6 +158,8 @@ def read_audio_state():
         state[kind + "_desc"] = info["desc"] if info else None
     if state["ready"]:
         state["ids"] = {name: nodes[name]["id"] for name in AUDIO_NODES}
+        # The speakers loop feeding the very sink it listens to means silence on the speakers.
+        state["speakers_loop"] = (state["ids"][SPEAKERS_STREAM], state["ids"][SHARE_SINK]) in links
         state["mic_percent"], state["mic_muted"] = _node_level(nodes[MIC_STREAM]["id"])
         state["share_percent"], state["share_muted"] = _node_level(nodes[SHARE_STREAM]["id"])
     return state
@@ -169,7 +182,20 @@ def send_system_sound_to_mix():
         raise ValueError("“Meet Mix” is not available.")
     if state["sink_name"] != SHARE_SINK and state["sink_name"]:
         write_json_atomic(AUDIO_STATE_PATH, {"version": 1, "previous_sink": state["sink_name"]})
+    previous = read_previous_sink()
+    if previous in state["sink_ids"] and previous != SHARE_SINK:
+        # Pin the speakers loop to the real output first: otherwise it would follow the new default
+        # (Compartir en Meet) and the system sound would stop playing on the speakers.
+        audio_metadata(str(state["ids"][SPEAKERS_STREAM]), "target.object", previous)
     audio_command("set-default", str(state["ids"][SHARE_SINK]))
+
+
+def repin_speakers():
+    """Re-pin the speakers loop to the remembered real output (e.g. after PipeWire restarted)."""
+    state = read_audio_state()
+    previous = read_previous_sink()
+    if state["ready"] and previous in state["sink_ids"] and previous != SHARE_SINK:
+        audio_metadata(str(state["ids"][SPEAKERS_STREAM]), "target.object", previous)
 
 
 def restore_system_output():
@@ -178,6 +204,8 @@ def restore_system_output():
     if previous not in state.get("sink_ids", {}) or previous == SHARE_SINK:
         raise ValueError("The previous output is not available. Pick one in Settings → Sound.")
     audio_command("set-default", str(state["sink_ids"][previous]))
+    if state["ready"]:
+        audio_metadata("-d", str(state["ids"][SPEAKERS_STREAM]), "target.object")  # back to following the default
     AUDIO_STATE_PATH.unlink(missing_ok=True)
 
 
@@ -513,6 +541,7 @@ class Window(Adw.ApplicationWindow):
         self._audio_busy = False
         self._audio_state = None
         self._audio_out_action = None
+        self._audio_repair_tried = False
         self._audio_volume_sources = {}
         theme = read_ui_settings().get("theme")
         if theme:
@@ -842,6 +871,12 @@ class Window(Adw.ApplicationWindow):
                 self._audio_out_action = None
                 return False
             mix = not state["share_muted"]
+            if state["sink_name"] == SHARE_SINK and state["speakers_loop"]:
+                if not self._audio_repair_tried:  # e.g. PipeWire restarted: the pin is gone, speakers are silent
+                    self._audio_repair_tried = True
+                    self._audio_do(repin_speakers)
+            else:
+                self._audio_repair_tried = False
             self.audio_mode_row.set_subtitle("What the other people hear from you")
             self.audio_mode_row.set_selected(1 if mix else 0)
             self.mic_on_row.set_active(not state["mic_muted"])

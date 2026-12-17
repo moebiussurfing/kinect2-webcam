@@ -20,7 +20,8 @@ def fake_audio(**changes):
     state = {"ready": True, "source_name": "mic", "source_desc": "Desk mic", "sink_name": "hdmi",
              "sink_desc": "HDMI", "sink_ids": {"hdmi": 7, "compartir_meet": 36},
              "ids": {"meet_mix": 44, "meet_mix_sink": 45, "compartir_meet": 36, "mic_to_meet_out": 47,
-                     "share_to_meet_out": 51},
+                     "share_to_meet_out": 51, "share_to_me_out": 53},
+             "speakers_loop": False,
              "mic_percent": 100, "mic_muted": False, "share_percent": 100, "share_muted": True}
     state.update(changes)
     return state
@@ -31,7 +32,8 @@ class AudioFunctionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for key, value in {'AUDIO_STATE_PATH': Path(self.tmp.name) / 'audio.json',
-                           'audio_command': unittest.mock.Mock()}.items():
+                           'audio_command': unittest.mock.Mock(),
+                           'audio_metadata': unittest.mock.Mock()}.items():
             p = patch.object(m, key, value)
             p.start()
             self.addCleanup(p.stop)
@@ -39,6 +41,7 @@ class AudioFunctionTests(unittest.TestCase):
     def test_send_remembers_real_output_and_restore_returns_to_it(self):
         with patch.object(m, 'read_audio_state', return_value=fake_audio()):
             m.send_system_sound_to_mix()
+        m.audio_metadata.assert_called_once_with('53', 'target.object', 'hdmi')  # speakers keep playing on hdmi
         m.audio_command.assert_called_with('set-default', '36')
         self.assertEqual(m.read_previous_sink(), 'hdmi')
         with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet')):
@@ -46,6 +49,7 @@ class AudioFunctionTests(unittest.TestCase):
             self.assertEqual(m.read_previous_sink(), 'hdmi')
             m.restore_system_output()
         m.audio_command.assert_called_with('set-default', '7')
+        m.audio_metadata.assert_called_with('-d', '53', 'target.object')  # loop follows the default again
         self.assertIsNone(m.read_previous_sink())
 
     def test_restore_without_a_valid_previous_output_changes_nothing(self):
@@ -53,6 +57,20 @@ class AudioFunctionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.restore_system_output()
         m.audio_command.assert_not_called()
+
+    def test_speakers_are_pinned_before_the_default_output_changes(self):
+        order = unittest.mock.Mock()
+        m.audio_metadata.side_effect = lambda *a: order.pin(*a)
+        m.audio_command.side_effect = lambda *a: order.default(*a)
+        with patch.object(m, 'read_audio_state', return_value=fake_audio()):
+            m.send_system_sound_to_mix()
+        self.assertEqual([c[0] for c in order.mock_calls], ['pin', 'default'])
+
+    def test_repin_fixes_a_silent_speakers_loop_from_the_saved_output(self):
+        m.write_json_atomic(m.AUDIO_STATE_PATH, {"version": 1, "previous_sink": "hdmi"})
+        with patch.object(m, 'read_audio_state', return_value=fake_audio(sink_name='compartir_meet', speakers_loop=True)):
+            m.repin_speakers()
+        m.audio_metadata.assert_called_once_with('53', 'target.object', 'hdmi')
 
     def test_send_refuses_when_meet_mix_is_missing(self):
         with patch.object(m, 'read_audio_state', return_value={"ready": False}):
@@ -163,6 +181,7 @@ class PanelTests(unittest.TestCase):
             'AUDIO_STATE_PATH': Path(self.tmp.name) / 'audio.json',
             'read_audio_state': lambda: fake_audio(),
             'audio_command': unittest.mock.Mock(),
+            'audio_metadata': unittest.mock.Mock(),
             'list_looks': lambda: m.FALLBACK_LOOKS,
             'list_luts': lambda: m.FALLBACK_LUTS,
         }.items():
@@ -461,6 +480,17 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.win._audio_out_action, 'restore')
         self.assertFalse(self.win.audio_out_icon.get_visible())
         self.assertIn('Speakers', self.win.audio_out_row.get_subtitle())  # echo warning stays visible
+
+    def test_self_looping_speakers_are_repaired_once(self):
+        state = fake_audio(share_muted=False, sink_name='compartir_meet', speakers_loop=True)
+        with patch.object(self.win, '_audio_do') as run:
+            self.win._apply_audio_state(state)
+            self.win._apply_audio_state(state)  # refresh runs every 2 s: do not repeat the repair
+        run.assert_called_once_with(m.repin_speakers)
+        with patch.object(self.win, '_audio_do') as run:
+            self.win._apply_audio_state({**state, 'speakers_loop': False})
+            self.win._apply_audio_state(state)  # a later loop is repaired again
+        run.assert_called_once_with(m.repin_speakers)
 
     def test_nothing_to_fix_hides_the_action_button(self):
         self.win._apply_audio_state(fake_audio())

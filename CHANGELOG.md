@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Audio: in *Mic + system* the system sound now keeps playing on your speakers. “Send system sound to Meet Mix” pins the speakers loop to your real output before changing the default output, “Restore output” releases it, and a loop left pointing at itself (for example after restarting PipeWire) is repaired automatically.
+- Fix: the post-service refresh no longer re-runs on every idle cycle.
 - New **Audio** card under Webcam to drive the “Meet Mix” virtual microphone (PipeWire): choose *Mic only* or *Mic + system*, mute the microphone, set both levels, and see which microphone and output are the defaults. Warnings and tooltips say when the default output must change (one-click “Send system sound to Meet Mix” / “Restore output”), and Help explains how to avoid echo in Meet. The card starts collapsed. Needs the `~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf` files; without them the controls are disabled and say so.
 - Increase the initial panel height from 1040 to 1120 pixels so the default controls fit without manual resizing.
 
