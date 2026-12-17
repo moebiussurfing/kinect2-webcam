@@ -761,6 +761,10 @@ class Window(Adw.ApplicationWindow):
             self.refresh_audio()  # collapsed section: no polling after the first read
         return True
 
+    def _refresh_once(self):
+        self.refresh()
+        return False  # refresh() returns True for the periodic timer; idle callbacks must run once
+
     def _run_async(self, *args):
         def work():
             try:
@@ -769,7 +773,7 @@ class Window(Adw.ApplicationWindow):
                     GLib.idle_add(self._message, result.stderr.strip() or "Could not change the webcam service.")
             except OSError as exc:
                 GLib.idle_add(self._message, str(exc))
-            GLib.idle_add(self.refresh)
+            GLib.idle_add(self._refresh_once)
 
         threading.Thread(target=work, daemon=True).start()
 
