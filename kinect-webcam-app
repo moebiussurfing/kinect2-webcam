@@ -412,6 +412,21 @@ FACTORY_RECIPES = [
 ]
 FACTORY_PRESETS = {name: {**DEFAULTS, **STRING_DEFAULTS, **recipe} for name, recipe in FACTORY_RECIPES}
 
+WINDOW_WIDTH, WINDOW_HEIGHT = 1040, 1120
+
+
+def fixed_window_size(display=None):
+    """The window has a fixed size so a tiling shell cannot rescale it. The height never exceeds the
+    shortest monitor (minus panels), because a fixed window cannot be shrunk by the user."""
+    display = display or Gdk.Display.get_default()
+    try:
+        monitors = display.get_monitors()
+        heights = [monitors.get_item(i).get_geometry().height for i in range(monitors.get_n_items())]
+    except (AttributeError, TypeError):
+        heights = []
+    return WINDOW_WIDTH, max(700, min(WINDOW_HEIGHT, min(heights) - 100)) if heights else WINDOW_HEIGHT
+
+
 SECTION_CSS = """
 .control-section {
     background-color: @card_bg_color;
@@ -564,7 +579,10 @@ class Preview:
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Kinect Webcam", default_width=1040, default_height=1120)
+        width, height = fixed_window_size()
+        # Not resizable: Mutter then treats it as a fixed-size window and tiling shells leave it alone.
+        super().__init__(application=app, title="Kinect Webcam", default_width=width, default_height=height,
+                         resizable=False)
         self._syncing = False
         self._apply_source = 0
         self._audio_syncing = False

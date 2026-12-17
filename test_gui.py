@@ -227,6 +227,17 @@ class PanelTests(unittest.TestCase):
         self.win = m.Window(self.app)
         self.addCleanup(self.cleanup_window)
 
+    def visible_dialog(self):
+        """The open dialog. A fixed-size (not resizable) window gets floating dialog windows from libadwaita
+        instead of in-window ones, so look in both places."""
+        dialog = self.win.get_visible_dialog()
+        if dialog is not None:
+            return dialog
+        for top in m.Gtk.Window.list_toplevels():
+            if top.get_transient_for() is self.win and isinstance(top.get_first_child(), m.Adw.AlertDialog):
+                return top.get_first_child()
+        return None
+
     def cleanup_window(self):
         self.win.on_close()
         self.win.destroy()
@@ -255,7 +266,7 @@ class PanelTests(unittest.TestCase):
         w.manual_row.set_active(True)
         w.ms_row.set_value(35)
         w.on_save_preset(None)
-        dialog = w.get_visible_dialog()
+        dialog = self.visible_dialog()
         self.assertIsNotNone(dialog)
         dialog.get_extra_child().set_text('Studio cálido')
         dialog.emit('response', 'save')
@@ -411,7 +422,7 @@ class PanelTests(unittest.TestCase):
         before = m.PRESETS_PATH.read_bytes()
         self.assertTrue(w.delete_preset_button.get_sensitive())
         w.delete_preset_button.emit('clicked')
-        dialog = w.get_visible_dialog()
+        dialog = self.visible_dialog()
         self.assertIsNotNone(dialog)
         self.assertEqual(dialog.get_default_response(), 'cancel')
         self.assertEqual(m.PRESETS_PATH.read_bytes(), before)
@@ -431,7 +442,7 @@ class PanelTests(unittest.TestCase):
         before = m.CONFIG_PATH.read_bytes()
         self.ctl.reset_mock()
         w.delete_preset_button.emit('clicked')
-        dialog = w.get_visible_dialog()
+        dialog = self.visible_dialog()
         dialog.emit('response', 'delete')
         dialog.close()
         self.assertEqual(m.read_presets(), {'Keep': cfg})
@@ -447,7 +458,7 @@ class PanelTests(unittest.TestCase):
         w.preset_row.set_selected(1)
         self.assertFalse(w.delete_preset_button.get_sensitive())
         w.on_delete_preset(None)
-        self.assertIsNone(w.get_visible_dialog())
+        self.assertIsNone(self.visible_dialog())
         self.assertIn('Natural', m.FACTORY_PRESETS)
         self.assertFalse(m.PRESETS_PATH.exists())
 
@@ -585,8 +596,21 @@ class PanelTests(unittest.TestCase):
         self.win._apply_audio_state(fake_audio(source_name='meet_mix', source_desc='Meet Mix'))
         self.assertIn('loop', self.win.audio_mic_row.get_subtitle())
 
-    def test_default_window_height_has_extra_room(self):
-        self.assertEqual(tuple(self.win.get_default_size()), (1040, 1120))
+    def test_window_has_a_fixed_size_so_tiling_cannot_rescale_it(self):
+        self.assertFalse(self.win.get_resizable())
+        self.assertEqual(tuple(self.win.get_default_size()), m.fixed_window_size(self.win.get_display()))
+        self.assertEqual(m.fixed_window_size(self.win.get_display())[0], 1040)
+
+    def test_fixed_height_never_exceeds_the_shortest_monitor(self):
+        def display(*heights):
+            geometry = [unittest.mock.Mock(**{'get_geometry.return_value.height': h}) for h in heights]
+            monitors = unittest.mock.Mock(**{'get_n_items.return_value': len(geometry),
+                                             'get_item.side_effect': lambda i: geometry[i]})
+            return unittest.mock.Mock(**{'get_monitors.return_value': monitors})
+        self.assertEqual(m.fixed_window_size(display(1728, 1920)), (1040, 1120))  # roomy: the full height
+        self.assertEqual(m.fixed_window_size(display(1728, 1080, 1920)), (1040, 980))  # a 1080p monitor limits it
+        self.assertEqual(m.fixed_window_size(display(600)), (1040, 700))  # never absurdly small
+        self.assertEqual(m.fixed_window_size(display()), (1040, 1120))  # no monitor info: the default
 
     def test_close_flushes_pending_settings(self):
         self.win.gamma_row.set_value(1.6)
