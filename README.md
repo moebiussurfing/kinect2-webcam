@@ -13,6 +13,8 @@ Tested on Ubuntu 26.04 (GNOME, Wayland) with a Kinect v2 at 1920x1080, 30 fps.
 
 ## Features
 
+The panel is in Spanish. Look and LUT labels are translated by id in `LOOK_NAMES` / `LUT_NAMES` inside `kinect-webcam-app`.
+
 - **Image controls**: brightness, contrast, saturation, temperature, gamma, camera exposure
   (auto compensation or manual time and gain).
 - **Auto brightness**: follows the room light by easing a gamma exponent, so highlights do not clip.

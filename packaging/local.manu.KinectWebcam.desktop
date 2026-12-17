@@ -2,6 +2,7 @@
 Type=Application
 Name=Kinect Webcam
 Comment=Turn the Kinect v2 virtual webcam on or off
+Comment[es]=Enciende o apaga la webcam virtual Kinect v2
 Exec=kinect-webcam-app
 Icon=camera-web
 Terminal=false

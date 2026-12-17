@@ -352,7 +352,7 @@ class PanelTests(unittest.TestCase):
             writer.assert_called_once_with(changed)
         self.assertFalse(hasattr(self.win, 'load_preset_button'))
         action = self.win.group_expanders[2].toggle.get_parent().get_last_child()
-        self.assertEqual(action.get_label(), 'Save')
+        self.assertEqual(action.get_label(), 'Guardar')
 
     def test_rendered_badges_are_centered_and_controls_have_right_inset(self):
         self.win.present()
@@ -413,7 +413,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(w._collect(), cfg)
         self.assertFalse(w.next_preset_button.get_sensitive())
         w.previous_preset_button.emit('clicked')
-        self.assertEqual(w._collect(), m.FACTORY_PRESETS['Moonlight'])
+        self.assertEqual(w._collect(), m.FACTORY_PRESETS['Luz de luna'])
 
     def test_delete_requires_confirmation_and_cancel_preserves_data(self):
         w = self.win
@@ -469,7 +469,7 @@ class PanelTests(unittest.TestCase):
             w.theme_button.set_active(dark)
             self.assertEqual(m.Adw.StyleManager.get_default().get_dark(), dark)
             self.assertEqual(m.read_ui_settings(), {'theme': name})
-            self.assertEqual(w.theme_label.get_label(), 'Night' if dark else 'Day')
+            self.assertEqual(w.theme_label.get_label(), 'Noche' if dark else 'Día')
         restored = m.Window(self.app)
         try:
             self.assertFalse(restored.theme_button.get_active())
@@ -498,7 +498,7 @@ class PanelTests(unittest.TestCase):
     def test_audio_section_sits_below_webcam_and_starts_collapsed(self):
         titles = [s.toggle.get_child().get_first_child().get_next_sibling().get_first_child().get_label()
                   for s in self.win.group_expanders]
-        self.assertEqual(titles, ['Webcam', 'Audio', 'Look', 'Colour LUT', 'Image', 'Camera'])
+        self.assertEqual(titles, ['Webcam', 'Audio', 'Estilo', 'LUT de color', 'Imagen', 'Cámara'])
         self.assertFalse(self.win.audio_section.get_expanded())
         m.audio_command.assert_not_called()  # building the window never touches the audio
         m.audio_metadata.assert_not_called()
@@ -542,7 +542,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.win._audio_mode, 'mic')
         self.assertFalse(self.win.system_level_row.get_sensitive())
         work, hint = run.call_args.args
-        self.assertIn('normally', hint)
+        self.assertIn('normalidad', hint)
         with patch.object(m, 'read_audio_state', return_value=fake_audio()):
             work()
         m.audio_metadata.assert_any_call('0', 'default.audio.sink', '{"name": "hdmi"}', 'Spa:String:JSON')
@@ -554,17 +554,17 @@ class PanelTests(unittest.TestCase):
         with patch.object(self.win, '_audio_do') as run:
             self.win.audio_mode_row.set_selected(1)
         self.assertEqual(m.read_audio_mode(), 'mix')
-        self.assertIn('Speakers', run.call_args.args[1])
+        self.assertIn('altavoces', run.call_args.args[1])
 
     def test_output_row_names_the_real_device_and_warns_about_echo_in_mix_mode(self):
         self.win._apply_audio_state(fake_audio(real_desc='Behringer UMC202HD'))
         text = self.win.audio_out_row.get_subtitle()
         self.assertIn('Behringer UMC202HD', text)
-        self.assertIn('Speakers', text)
+        self.assertIn('altavoces', text)
         self.assertTrue(self.win.audio_out_icon.get_visible())
         self.win._audio_mode = 'mic'
         self.win._apply_audio_state(plain_audio())
-        self.assertIn('normally on “HDMI”', self.win.audio_out_row.get_subtitle())
+        self.assertIn('normalidad en «HDMI»', self.win.audio_out_row.get_subtitle())
         self.assertFalse(self.win.audio_out_icon.get_visible())
 
     def test_applying_state_never_writes_back_to_audio(self):
@@ -590,11 +590,30 @@ class PanelTests(unittest.TestCase):
         route.assert_not_called()
         for row in (self.win.audio_mode_row, self.win.mic_on_row, self.win.mic_level_row, self.win.system_level_row):
             self.assertFalse(row.get_sensitive())
-        self.assertIn('not found', self.win.audio_mode_row.get_subtitle())
+        self.assertIn('No se encuentra', self.win.audio_mode_row.get_subtitle())
+
+    def test_interface_is_in_spanish(self):
+        for item_id, _label in m.FALLBACK_LOOKS:
+            self.assertIn(item_id, m.LOOK_NAMES, item_id)  # a missing id would show the English binary label
+        for item_id, _label in m.FALLBACK_LUTS:
+            self.assertIn(item_id, m.LUT_NAMES, item_id)
+        self.assertEqual(dict(m.localized([('none', 'Natural'), ('new_one', 'Brand New')], m.LOOK_NAMES))['new_one'], 'Brand New')
+        self.assertEqual(self.win.preset_row.get_model().get_string(0), 'Elige un preset…')
+        self.assertEqual(self.win.audio_mode_row.get_model().get_string(1), 'Micro + sistema')
+        self.assertEqual(self.win.look_row.get_model().get_string(1), 'Polaroid')
+        self.assertEqual(self.win.lut_combo.get_model().get_string(0), 'Ninguno')
+
+    def test_audio_help_is_short_and_covers_the_essentials(self):
+        with patch.object(m.Adw, 'AlertDialog') as dialog:
+            self.win.on_audio_help(None)
+        body = dialog.call_args.kwargs['body']
+        self.assertLess(len(body), 700)  # it used to be a wall of text
+        for needle in ('Meet Mix', 'Micro + sistema', 'Solo micro', 'Predeterminado'):
+            self.assertIn(needle, body)
 
     def test_default_microphone_loop_is_called_out(self):
         self.win._apply_audio_state(fake_audio(source_name='meet_mix', source_desc='Meet Mix'))
-        self.assertIn('loop', self.win.audio_mic_row.get_subtitle())
+        self.assertIn('bucle', self.win.audio_mic_row.get_subtitle())
 
     def test_window_has_a_fixed_size_so_tiling_cannot_rescale_it(self):
         self.assertFalse(self.win.get_resizable())

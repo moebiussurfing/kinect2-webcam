@@ -30,6 +30,27 @@ RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
 WANT_FILE = RUNTIME_DIR / "kinect2-webcam.want"
 PREVIEW_FILE = RUNTIME_DIR / "kinect2-webcam-preview.rgb"
 
+# Spanish labels by id; the binary reports English ones, which are only the fallback for unknown ids.
+LOOK_NAMES = {
+    "none": "Natural", "polaroid": "Polaroid", "analog": "Película analógica", "bw": "Blanco y negro",
+    "crt": "Monitor CRT", "tv80": "TV de los 80", "green": "Monitor verde", "cinema_teal": "Cine: azul y naranja",
+    "cinema_warm": "Cine: cálido", "cinema_cold": "Cine: frío", "noir": "Cine: noir",
+}
+LUT_NAMES = {
+    "none": "Ninguno", "warm_portrait": "Retrato cálido", "golden_hour": "Hora dorada", "cool_morning": "Mañana fría",
+    "vivid_pop": "Colores vivos", "soft_pastel": "Pastel suave", "faded_vintage": "Vintage desvaído",
+    "cross_process": "Proceso cruzado", "bleach_bypass": "Blanqueo parcial", "teal_orange": "Azul y naranja",
+    "moody_teal": "Azul sombrío", "sepia": "Sepia", "cyanotype": "Cianotipia", "noir_contrast": "Contraste noir",
+    "silver_gelatin": "Gelatina de plata", "day_for_night": "Noche americana", "sunset_magenta": "Atardecer magenta",
+    "matrix_green": "Verde Matrix", "cyberpunk_neon": "Neón cyberpunk", "two_strip": "Cine bicolor",
+    "natural_boost": "Natural realzado", "file": "Gradación antigua guardada",
+}
+
+
+def localized(items, names):
+    return [(item_id, names.get(item_id, label)) for item_id, label in items]
+
+
 # Keep in sync with looks() in effects.h; used only if the binary cannot list them.
 FALLBACK_LOOKS = [
     ("none", "Natural"), ("polaroid", "Polaroid"), ("analog", "Analog film"), ("bw", "Black & white"),
@@ -84,11 +105,11 @@ def _list_from_binary(flag, fallback):
 
 def list_looks():
     looks = _list_from_binary("--list-looks", FALLBACK_LOOKS)
-    return looks if looks[0][0] == "none" else FALLBACK_LOOKS
+    return localized(looks if looks[0][0] == "none" else FALLBACK_LOOKS, LOOK_NAMES)
 
 
 def list_luts():
-    return _list_from_binary("--list-luts", FALLBACK_LUTS)
+    return localized(_list_from_binary("--list-luts", FALLBACK_LUTS), LUT_NAMES)
 
 
 # --- Audio for video calls --------------------------------------------------------------
@@ -117,7 +138,7 @@ def audio_command(*args):
     """Run wpctl (PipeWire's control tool); raise ValueError if it fails."""
     result = subprocess.run(["wpctl", *args], capture_output=True, text=True, timeout=3)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or "wpctl failed")
+        raise ValueError(result.stderr.strip() or "wpctl ha fallado")
     return result.stdout
 
 
@@ -125,7 +146,7 @@ def audio_metadata(*args):
     """pw-metadata on the 'default' metadata: pins a stream, or sets the active default output."""
     result = subprocess.run(["pw-metadata", "-n", "default", *args], capture_output=True, text=True, timeout=3)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or "pw-metadata failed")
+        raise ValueError(result.stderr.strip() or "pw-metadata ha fallado")
 
 
 def _node_level(node_id):
@@ -196,7 +217,7 @@ def read_audio_mode():
 
 def save_audio_mode(mode):
     if mode not in AUDIO_MODES:
-        raise ValueError("Unknown audio mode.")
+        raise ValueError("Modo de audio desconocido.")
     write_json_atomic(AUDIO_STATE_PATH, {"version": 1, "mode": mode})
 
 
@@ -219,11 +240,11 @@ def reconcile_audio(mode):
     """Make the routing match the mode. Safe to repeat: only differences are changed."""
     state = read_audio_state()
     if not state["ready"]:
-        raise ValueError("“Meet Mix” is not available.")
+        raise ValueError("«Meet Mix» no está disponible.")
     real, speakers, share = state["real_sink"], str(state["ids"][SPEAKERS_STREAM]), str(state["ids"][SHARE_STREAM])
     if mode == "mix":
         if real is None:
-            raise ValueError("No real audio output found.")
+            raise ValueError("No se encuentra ninguna salida de audio real.")
         if state["speakers_pin"] != real:
             # Pin first: otherwise the loop would follow the new default and feed itself (silence).
             audio_metadata(speakers, "target.object", real)
@@ -295,24 +316,24 @@ LIMITS = {
 
 def validate_preset(cfg):
     if not isinstance(cfg, dict) or set(cfg) != set(DEFAULTS) | set(STRING_DEFAULTS):
-        raise ValueError("The preset does not contain the expected image settings.")
+        raise ValueError("El preset no contiene los ajustes de imagen esperados.")
     for key, (low, high) in LIMITS.items():
         value = cfg[key]
         if (type(value) not in (int, float) or not math.isfinite(value)
                 or not low <= value <= high):
-            raise ValueError(f"Invalid preset setting: {key}")
+            raise ValueError(f"Ajuste de preset no válido: {key}")
         if key in ("mirror", "manual_exposure", "auto_brightness", "letterbox") and value not in (0, 1):
-            raise ValueError(f"Invalid switch setting: {key}")
+            raise ValueError(f"Interruptor de preset no válido: {key}")
     for key in STRING_DEFAULTS:
         value = cfg[key]
         if not isinstance(value, str) or any(ord(c) < 32 for c in value):
-            raise ValueError(f"Invalid preset text: {key}")
+            raise ValueError(f"Texto de preset no válido: {key}")
     return dict(cfg)
 
 
 def validate_preset_name(name):
     if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
-        raise ValueError("Use a preset name of 1–80 characters.")
+        raise ValueError("Usa un nombre de preset de 1 a 80 caracteres.")
     return name.strip()
 
 
@@ -322,10 +343,10 @@ def read_presets():
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("presets"), dict):
-        raise ValueError("Unrecognized preset file. Your saved presets have not been changed.")
+        raise ValueError("Archivo de presets no reconocido. Tus presets guardados no se han modificado.")
     for name, cfg in data["presets"].items():
         if validate_preset_name(name) != name:
-            raise ValueError("Invalid saved preset name.")
+            raise ValueError("Nombre de preset guardado no válido.")
         validate_preset(cfg)
     return data["presets"]
 
@@ -335,7 +356,7 @@ def save_preset(name, cfg):
     cfg = validate_preset(cfg)
     presets = read_presets()  # Never replace an unreadable or corrupt file.
     if name in presets:
-        raise ValueError("That name already exists. Please choose a different name.")
+        raise ValueError("Ese nombre ya existe. Elige otro.")
     presets[name] = cfg
     write_json_atomic(PRESETS_PATH, {"version": 1, "presets": presets})
     return name
@@ -359,7 +380,7 @@ def write_json_atomic(path, data):
 def delete_preset(name):
     presets = read_presets()
     if name not in presets:
-        raise ValueError("This personal preset no longer exists.")
+        raise ValueError("Este preset personal ya no existe.")
     backup = PRESETS_PATH.with_name(PRESETS_PATH.name + datetime.now().strftime(".bak-%Y%m%d-%H%M%S-%f"))
     shutil.copy2(PRESETS_PATH, backup)  # Keep an exact recovery copy before removing anything.
     del presets[name]
@@ -382,7 +403,7 @@ def read_ui_settings():
 
 def save_theme(theme):
     if theme not in ("light", "dark"):
-        raise ValueError("Unknown theme.")
+        raise ValueError("Tema desconocido.")
     write_json_atomic(UI_SETTINGS_PATH, {"version": 1, "theme": theme})
 
 
@@ -390,25 +411,25 @@ def save_theme(theme):
 # Every recipe starts from a complete neutral configuration: no cumulative grading.
 FACTORY_RECIPES = [
     ("Natural", {}),
-    ("Soft Portrait", dict(lut_preset="warm_portrait", lut_strength=.65, contrast=.95, saturation=.95, brightness=.02)),
-    ("Golden Hour", dict(lut_preset="golden_hour", lut_strength=.8, temperature=.2, gamma=.95)),
-    ("Cool Morning", dict(lut_preset="cool_morning", lut_strength=.7, temperature=-.2, contrast=.95)),
-    ("Vivid Studio", dict(lut_preset="vivid_pop", lut_strength=.65, contrast=1.1, saturation=1.15)),
-    ("Pastel Dream", dict(lut_preset="soft_pastel", lut_strength=.85, contrast=.85, saturation=.85, brightness=.04)),
-    ("Analog Film", dict(look="analog", look_strength=.7, lut_preset="faded_vintage", lut_strength=.35, temperature=.1)),
-    ("Vintage Print", dict(look="polaroid", look_strength=.8, lut_preset="two_strip", lut_strength=.35, saturation=.85)),
-    ("Cinema Teal", dict(look="cinema_teal", look_strength=.6, lut_preset="teal_orange", lut_strength=.4, letterbox=1.0)),
-    ("Cinema Warm", dict(look="cinema_warm", look_strength=.75, lut_preset="golden_hour", lut_strength=.25, letterbox=1.0)),
-    ("Cinema Cold", dict(look="cinema_cold", look_strength=.7, lut_preset="moody_teal", lut_strength=.4, letterbox=1.0)),
+    ("Retrato suave", dict(lut_preset="warm_portrait", lut_strength=.65, contrast=.95, saturation=.95, brightness=.02)),
+    ("Hora dorada", dict(lut_preset="golden_hour", lut_strength=.8, temperature=.2, gamma=.95)),
+    ("Mañana fría", dict(lut_preset="cool_morning", lut_strength=.7, temperature=-.2, contrast=.95)),
+    ("Estudio vivo", dict(lut_preset="vivid_pop", lut_strength=.65, contrast=1.1, saturation=1.15)),
+    ("Sueño pastel", dict(lut_preset="soft_pastel", lut_strength=.85, contrast=.85, saturation=.85, brightness=.04)),
+    ("Película analógica", dict(look="analog", look_strength=.7, lut_preset="faded_vintage", lut_strength=.35, temperature=.1)),
+    ("Copia vintage", dict(look="polaroid", look_strength=.8, lut_preset="two_strip", lut_strength=.35, saturation=.85)),
+    ("Cine azul-naranja", dict(look="cinema_teal", look_strength=.6, lut_preset="teal_orange", lut_strength=.4, letterbox=1.0)),
+    ("Cine cálido", dict(look="cinema_warm", look_strength=.75, lut_preset="golden_hour", lut_strength=.25, letterbox=1.0)),
+    ("Cine frío", dict(look="cinema_cold", look_strength=.7, lut_preset="moody_teal", lut_strength=.4, letterbox=1.0)),
     ("Noir", dict(look="noir", look_strength=.85, lut_preset="noir_contrast", lut_strength=.45, contrast=1.15, letterbox=1.0)),
-    ("Silver B&W", dict(look="bw", look_strength=1.0, lut_preset="silver_gelatin", lut_strength=.8, contrast=1.05)),
-    ("Sepia Archive", dict(lut_preset="sepia", lut_strength=.9, saturation=.8, contrast=.9, temperature=.1)),
-    ("Cyanotype", dict(lut_preset="cyanotype", lut_strength=1.0, contrast=1.1, saturation=.9)),
-    ("80s TV", dict(look="tv80", look_strength=.8, lut_preset="faded_vintage", lut_strength=.25, saturation=1.1)),
-    ("CRT Arcade", dict(look="crt", look_strength=.75, lut_preset="cross_process", lut_strength=.4, saturation=1.2)),
+    ("B/N plata", dict(look="bw", look_strength=1.0, lut_preset="silver_gelatin", lut_strength=.8, contrast=1.05)),
+    ("Archivo sepia", dict(lut_preset="sepia", lut_strength=.9, saturation=.8, contrast=.9, temperature=.1)),
+    ("Cianotipia", dict(lut_preset="cyanotype", lut_strength=1.0, contrast=1.1, saturation=.9)),
+    ("TV de los 80", dict(look="tv80", look_strength=.8, lut_preset="faded_vintage", lut_strength=.25, saturation=1.1)),
+    ("Arcade CRT", dict(look="crt", look_strength=.75, lut_preset="cross_process", lut_strength=.4, saturation=1.2)),
     ("Matrix", dict(look="green", look_strength=.55, lut_preset="matrix_green", lut_strength=.6, contrast=1.15)),
-    ("Neon Night", dict(lut_preset="cyberpunk_neon", lut_strength=.85, contrast=1.15, saturation=1.2, gamma=1.1)),
-    ("Moonlight", dict(lut_preset="day_for_night", lut_strength=.75, temperature=-.3, gamma=1.15, saturation=.75)),
+    ("Noche neón", dict(lut_preset="cyberpunk_neon", lut_strength=.85, contrast=1.15, saturation=1.2, gamma=1.1)),
+    ("Luz de luna", dict(lut_preset="day_for_night", lut_strength=.75, temperature=-.3, gamma=1.15, saturation=.75)),
 ]
 FACTORY_PRESETS = {name: {**DEFAULTS, **STRING_DEFAULTS, **recipe} for name, recipe in FACTORY_RECIPES}
 
@@ -504,7 +525,7 @@ class ControlSection(Gtk.Box):
             opened = button.get_active()
             self.revealer.set_reveal_child(opened)
             self.sign.set_from_icon_name("list-remove-symbolic" if opened else "list-add-symbolic")
-            button.set_tooltip_text(("Collapse " if opened else "Expand ") + title)
+            button.set_tooltip_text(("Contraer " if opened else "Expandir ") + title)
             button.update_property([Gtk.AccessibleProperty.LABEL], [title])
 
         self.toggle.connect("toggled", toggled)
@@ -597,10 +618,10 @@ class Window(Adw.ApplicationWindow):
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK if theme == "dark" else Adw.ColorScheme.FORCE_LIGHT)
         self._looks = list_looks()
         # No external-file importer. Preserve old configurations without deleting their files.
-        self._luts = [("none", "None")] + list_luts()
+        self._luts = [("none", LUT_NAMES["none"])] + list_luts()
         cfg = read_config()
         if cfg["lut_preset"] == "file":
-            self._luts.append(("file", "Legacy saved grade"))
+            self._luts.append(("file", LUT_NAMES["file"]))
         provider = Gtk.CssProvider()
         provider.load_from_string(SECTION_CSS)
         self._css_provider = provider
@@ -614,7 +635,7 @@ class Window(Adw.ApplicationWindow):
         overlay.add_overlay(self.preview_note)
         self.preview_note.set_halign(Gtk.Align.CENTER)
         self.preview_note.set_valign(Gtk.Align.CENTER)
-        self.preview_row = Adw.SwitchRow(title="Live preview", subtitle="Effects included. Other apps can use the camera meanwhile")
+        self.preview_row = Adw.SwitchRow(title="Vista previa", subtitle="Con efectos. Otras apps pueden usar la cámara a la vez")
         self.preview_row.set_active(True)
         self.preview_row.connect("notify::active", lambda *_: self.refresh())
         preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12,
@@ -627,42 +648,41 @@ class Window(Adw.ApplicationWindow):
         self.preview = Preview(self.picture)
 
         # --- Webcam ----------------------------------------------------------------------
-        self.active_row = Adw.SwitchRow(title="Webcam active", subtitle=f"Streams the Kinect to {VIDEO_DEVICE}")
+        self.active_row = Adw.SwitchRow(title="Webcam activa", subtitle=f"Emite el Kinect en {VIDEO_DEVICE}")
         self.active_row.connect("notify::active", self.on_active_toggled)
-        self.login_row = Adw.SwitchRow(title="Start at login", subtitle="Turn the webcam on when you sign in")
+        self.login_row = Adw.SwitchRow(title="Iniciar con la sesión", subtitle="Enciende la webcam al iniciar sesión")
         self.login_row.connect("notify::active", self.on_login_toggled)
-        self.sensor_row = Adw.ActionRow(title="Kinect sensor")
+        self.sensor_row = Adw.ActionRow(title="Sensor Kinect")
         webcam_group = Adw.PreferencesGroup(title="Webcam")
         for row in (self.active_row, self.login_row, self.sensor_row):
             webcam_group.add(row)
 
         # --- Audio (Meet Mix virtual microphone) -----------------------------------------
-        self.audio_mode_row = Adw.ComboRow(title="Meet receives", subtitle="What the other people hear from you")
-        self.audio_mode_row.set_model(Gtk.StringList.new(["Mic only", "Mic + system"]))
+        self.audio_mode_row = Adw.ComboRow(title="Meet recibe", subtitle="Lo que oyen los demás de ti")
+        self.audio_mode_row.set_model(Gtk.StringList.new(["Solo micro", "Micro + sistema"]))
         self.audio_mode_row.set_selected(1 if self._audio_mode == "mix" else 0)
         self.audio_mode_row.set_tooltip_text(
-            "In Google Meet choose “Meet Mix” as the microphone once; this switch decides what goes into it.\n"
-            "• Mic only: just your default microphone.\n"
-            "• Mic + system: also the system sound. Apps play into “Compartir en Meet”, which goes to Meet Mix and "
-            "to the output you chose in Settings → Sound.")
-        self.mic_on_row = Adw.SwitchRow(title="Microphone on", subtitle="Your default microphone goes into Meet Mix")
-        self.mic_on_row.set_tooltip_text("Turn off to mute your voice while keeping the system sound.")
-        self.mic_level_row = self._spin("Microphone level", "Volume of your voice in the mix (%).", 100, 0, 150, 5, 0)
-        self.mic_level_row.set_tooltip_text("100 = unchanged. Does not change your system microphone volume.")
-        self.system_level_row = self._spin("System sound level", "Volume of the shared sound in the mix (%).", 100, 0, 150, 5, 0)
-        self.system_level_row.set_tooltip_text("Only used in “Mic + system”. Lower it so your voice stays clear.")
-        self.audio_mic_row = Adw.ActionRow(title="Default microphone", subtitle="…")
-        self.audio_mic_row.set_tooltip_text("This is the microphone mixed into Meet Mix. To change it: Settings → Sound → Input.")
-        self.audio_out_row = Adw.ActionRow(title="System sound output", subtitle="…")
+            "En Meet elige «Meet Mix» como micrófono una vez; este selector decide qué entra en él.\n"
+            "• Solo micro: únicamente tu micrófono por defecto.\n"
+            "• Micro + sistema: también el sonido del sistema, que sigue sonando en la salida que elijas en Ajustes → Sonido.")
+        self.mic_on_row = Adw.SwitchRow(title="Micrófono activo", subtitle="Tu micrófono por defecto entra en Meet Mix")
+        self.mic_on_row.set_tooltip_text("Apágalo para silenciar tu voz y mantener el sonido del sistema.")
+        self.mic_level_row = self._spin("Nivel del micrófono", "Volumen de tu voz en la mezcla (%).", 100, 0, 150, 5, 0)
+        self.mic_level_row.set_tooltip_text("100 = sin cambios. No modifica el volumen del micrófono del sistema.")
+        self.system_level_row = self._spin("Nivel del sonido del sistema", "Volumen del sistema en la mezcla (%).", 100, 0, 150, 5, 0)
+        self.system_level_row.set_tooltip_text("Solo se usa en «Micro + sistema». Bájalo para que se oiga bien tu voz.")
+        self.audio_mic_row = Adw.ActionRow(title="Micrófono por defecto", subtitle="…")
+        self.audio_mic_row.set_tooltip_text("Es el micrófono que se mezcla en Meet Mix. Para cambiarlo: Ajustes → Sonido → Entrada.")
+        self.audio_out_row = Adw.ActionRow(title="Salida del sonido del sistema", subtitle="…")
         self.audio_out_row.set_subtitle_lines(0)
         self.audio_out_row.set_tooltip_text(
-            "Where you hear the system sound. Change it as usual in Settings → Sound (Behringer, HDMI, Bluetooth…): "
-            "in Mic + system mode this panel follows your choice while it is open.")
+            "Dónde oyes el sonido del sistema. Cámbiala como siempre en Ajustes → Sonido (Behringer, HDMI, Bluetooth…): "
+            "en modo Micro + sistema este panel sigue tu elección mientras está abierto.")
         self.audio_out_icon = Gtk.Image(icon_name="dialog-information-symbolic", visible=False)
         self.audio_out_row.add_prefix(self.audio_out_icon)
         audio_group = Adw.PreferencesGroup(title="Audio")
-        audio_help = Gtk.Button(label="Help", valign=Gtk.Align.CENTER,
-                                tooltip_text="How to use Meet Mix and avoid echo in video calls")
+        audio_help = Gtk.Button(label="Ayuda", valign=Gtk.Align.CENTER,
+                                tooltip_text="Cómo usar Meet Mix y evitar el eco en las videollamadas")
         audio_help.connect("clicked", self.on_audio_help)
         audio_group.set_header_suffix(audio_help)
         for row in (self.audio_mode_row, self.mic_on_row, self.mic_level_row, self.system_level_row,
@@ -674,35 +694,35 @@ class Window(Adw.ApplicationWindow):
         self.system_level_row.connect("notify::value", lambda *_: self._audio_volume_later(SHARE_STREAM, self.system_level_row))
 
         # --- Look ------------------------------------------------------------------------
-        self.look_row = Adw.ComboRow(title="Look", subtitle="Film, video and cinema styles")
+        self.look_row = Adw.ComboRow(title="Estilo", subtitle="Estilos de película, vídeo y cine")
         self.look_row.set_model(Gtk.StringList.new([label for _id, label in self._looks]))
         ids = [i for i, _l in self._looks]
         self.look_row.set_selected(ids.index(cfg["look"]) if cfg["look"] in ids else 0)
-        self.strength_row = self._spin("Intensity", "How strongly the look is applied (1 = full).",
+        self.strength_row = self._spin("Intensidad", "Cuánto se aplica el estilo (1 = total).",
                                        cfg["look_strength"], 0.0, 1.0, 0.05, 2)
-        self.letterbox_row = Adw.SwitchRow(title="Cinema bars", subtitle="Black bars at 2.39:1")
+        self.letterbox_row = Adw.SwitchRow(title="Barras de cine", subtitle="Barras negras a 2,39:1")
         self.letterbox_row.set_active(bool(cfg["letterbox"]))
         self.lut_path = cfg["lut"]  # Compatibility only: no file chooser in the panel.
-        look_group = Adw.PreferencesGroup(title="Look")
-        save = Gtk.Button(label="Save", tooltip_text="Save current settings as a personal preset", valign=Gtk.Align.CENTER)
+        look_group = Adw.PreferencesGroup(title="Estilo")
+        save = Gtk.Button(label="Guardar", tooltip_text="Guardar los ajustes actuales como preset personal", valign=Gtk.Align.CENTER)
         save.connect("clicked", self.on_save_preset)
         look_group.set_header_suffix(save)
         self.preset_row = Adw.ComboRow(title="Preset", use_subtitle=True)
         self.preset_navigation = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER, css_classes=["preset-navigation"])
-        self.previous_preset_button = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Previous preset",
+        self.previous_preset_button = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Preset anterior",
                                                 width_request=36, height_request=36, css_classes=["flat", "preset-step"])
-        self.next_preset_button = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Next preset",
+        self.next_preset_button = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Preset siguiente",
                                             width_request=36, height_request=36, css_classes=["flat", "preset-step"])
-        for button, label, step in ((self.previous_preset_button, "Previous preset", -1),
-                                    (self.next_preset_button, "Next preset", 1)):
+        for button, label, step in ((self.previous_preset_button, "Preset anterior", -1),
+                                    (self.next_preset_button, "Preset siguiente", 1)):
             button.update_property([Gtk.AccessibleProperty.LABEL], [label])
             button.connect("clicked", lambda _button, delta=step: self._step_preset(delta))
             self.preset_navigation.append(button)
         self.preset_row.add_suffix(self.preset_navigation)
         self.preset_actions = Gtk.Box(spacing=12, margin_top=12)
-        self.preset_actions.append(Gtk.Label(label="Personal presets only", xalign=0, hexpand=True,
+        self.preset_actions.append(Gtk.Label(label="Solo presets personales", xalign=0, hexpand=True,
                                             css_classes=["caption", "dim-label"]))
-        self.delete_preset_button = Gtk.Button(label="Delete preset", valign=Gtk.Align.CENTER,
+        self.delete_preset_button = Gtk.Button(label="Borrar preset", valign=Gtk.Align.CENTER,
                                                css_classes=["flat", "destructive-action", "preset-delete"])
         self.delete_preset_button.connect("clicked", self.on_delete_preset)
         self.preset_actions.append(self.delete_preset_button)
@@ -711,43 +731,43 @@ class Window(Adw.ApplicationWindow):
             look_group.add(row)
 
         lut_ids = [i for i, _l in self._luts]
-        self.lut_combo = Adw.ComboRow(title="LUT", subtitle="Ready-made colour grades. Combine with any look.")
+        self.lut_combo = Adw.ComboRow(title="LUT", subtitle="Gradaciones de color listas para usar. Combínalas con cualquier estilo.")
         self.lut_combo.set_model(Gtk.StringList.new([label for _id, label in self._luts]))
         self.lut_combo.set_selected(lut_ids.index(cfg["lut_preset"]) if cfg["lut_preset"] in lut_ids else 0)
-        self.lut_strength_row = self._spin("LUT intensity", "How strongly the LUT is applied (1 = full).",
+        self.lut_strength_row = self._spin("Intensidad de la LUT", "Cuánto se aplica la LUT (1 = total).",
                                            cfg["lut_strength"], 0.0, 1.0, 0.05, 2)
-        lut_group = Adw.PreferencesGroup(title="Colour LUT")
+        lut_group = Adw.PreferencesGroup(title="LUT de color")
         for row in (self.lut_combo, self.lut_strength_row):
             lut_group.add(row)
 
         # --- Image -----------------------------------------------------------------------
-        self.auto_row = Adw.SwitchRow(title="Auto brightness", subtitle="Follows the room light, without clipping whites")
+        self.auto_row = Adw.SwitchRow(title="Brillo automático", subtitle="Sigue la luz de la sala sin quemar los blancos")
         self.auto_row.set_active(bool(cfg["auto_brightness"]))
-        self.target_row = self._spin("Auto brightness target", "Average picture brightness to aim for.",
+        self.target_row = self._spin("Objetivo del brillo automático", "Brillo medio de la imagen que se busca.",
                                      cfg["auto_target"], 0.25, 0.7, 0.01, 2)
-        self.exposure_row = self._spin("Exposure", "Camera auto-exposure compensation. Lower is darker.",
+        self.exposure_row = self._spin("Exposición", "Compensación de la autoexposición. Más bajo es más oscuro.",
                                        cfg["exposure"], -2.0, 2.0, 0.1, 1)
-        self.gamma_row = self._spin("Gamma", "Above 1 darkens midtones, below 1 lightens them.",
+        self.gamma_row = self._spin("Gamma", "Por encima de 1 oscurece los medios tonos, por debajo los aclara.",
                                     cfg["gamma"], 0.3, 3.0, 0.05, 2)
-        self.brightness_row = self._spin("Brightness", "Adds or removes light.", cfg["brightness"], -0.3, 0.3, 0.02, 2)
-        self.contrast_row = self._spin("Contrast", "Separates lights and darks.", cfg["contrast"], 0.5, 1.5, 0.05, 2)
-        self.saturation_row = self._spin("Saturation", "0 is black and white.", cfg["saturation"], 0.0, 2.0, 0.05, 2)
-        self.temperature_row = self._spin("Temperature", "Negative is cooler, positive is warmer.",
+        self.brightness_row = self._spin("Brillo", "Añade o quita luz.", cfg["brightness"], -0.3, 0.3, 0.02, 2)
+        self.contrast_row = self._spin("Contraste", "Separa luces y sombras.", cfg["contrast"], 0.5, 1.5, 0.05, 2)
+        self.saturation_row = self._spin("Saturación", "0 es blanco y negro.", cfg["saturation"], 0.0, 2.0, 0.05, 2)
+        self.temperature_row = self._spin("Temperatura", "Negativo es más frío, positivo más cálido.",
                                           cfg["temperature"], -1.0, 1.0, 0.1, 1)
-        reset = Gtk.Button(label="Reset", valign=Gtk.Align.CENTER)
+        reset = Gtk.Button(label="Restablecer", valign=Gtk.Align.CENTER)
         reset.connect("clicked", self.on_reset)
-        image_group = Adw.PreferencesGroup(title="Image")
+        image_group = Adw.PreferencesGroup(title="Imagen")
         image_group.set_header_suffix(reset)
         for row in (self.auto_row, self.target_row, self.exposure_row, self.gamma_row, self.brightness_row,
                     self.contrast_row, self.saturation_row, self.temperature_row):
             image_group.add(row)
 
         # --- Camera (manual exposure) ----------------------------------------------------
-        self.manual_row = Adw.SwitchRow(title="Manual exposure", subtitle="Fixed exposure time and gain instead of auto")
+        self.manual_row = Adw.SwitchRow(title="Exposición manual", subtitle="Tiempo de exposición y ganancia fijos en vez de automáticos")
         self.manual_row.set_active(bool(cfg["manual_exposure"]))
-        self.ms_row = self._spin("Exposure time (ms)", "Longer is brighter but blurrier.", cfg["exposure_ms"], 1.0, 66.0, 1.0, 0)
-        self.gain_row = self._spin("Gain", "Higher is brighter but noisier.", cfg["gain"], 1.0, 4.0, 0.1, 1)
-        camera_group = Adw.PreferencesGroup(title="Camera")
+        self.ms_row = self._spin("Tiempo de exposición (ms)", "Más largo es más brillante pero más borroso.", cfg["exposure_ms"], 1.0, 66.0, 1.0, 0)
+        self.gain_row = self._spin("Ganancia", "Más alta es más brillante pero con más ruido.", cfg["gain"], 1.0, 4.0, 0.1, 1)
+        camera_group = Adw.PreferencesGroup(title="Cámara")
         for row in (self.manual_row, self.ms_row, self.gain_row):
             camera_group.add(row)
 
@@ -760,12 +780,12 @@ class Window(Adw.ApplicationWindow):
                            margin_start=6, margin_end=12)
         self.group_expanders = []
         sections = [
-            (webcam_group, "Stream & startup", "camera-web-symbolic", "webcam"),
-            (audio_group, "Microphone for video calls", "audio-input-microphone-symbolic", "audio"),
-            (look_group, "20 factory + your presets", "applications-graphics-symbolic", "look"),
-            (lut_group, "Built-in colour grades", "color-select-symbolic", "lut"),
-            (image_group, "Light & colour", "display-brightness-symbolic", "image"),
-            (camera_group, "Exposure & sensor", "camera-photo-symbolic", "camera"),
+            (webcam_group, "Emisión e inicio", "camera-web-symbolic", "webcam"),
+            (audio_group, "Micrófono para videollamadas", "audio-input-microphone-symbolic", "audio"),
+            (look_group, "20 de fábrica + los tuyos", "applications-graphics-symbolic", "look"),
+            (lut_group, "Gradaciones de color incluidas", "color-select-symbolic", "lut"),
+            (image_group, "Luz y color", "display-brightness-symbolic", "image"),
+            (camera_group, "Exposición y sensor", "camera-photo-symbolic", "camera"),
         ]
         for group, subtitle, icon, style in sections:
             section = ControlSection(group.get_title(), subtitle, icon, style, group, expanded=style in ("webcam", "look"))
@@ -824,19 +844,19 @@ class Window(Adw.ApplicationWindow):
         self.login_row.set_active(enabled)
         self._syncing = False
 
-        self.sensor_row.set_subtitle("Connected" if connected else "Not detected, check the USB 3 cable")
+        self.sensor_row.set_subtitle("Conectado" if connected else "No detectado, revisa el cable USB 3")
         if self.preview_row.get_active() and active:
             self.preview.start()
-            self.preview_note.set_label("" if self.preview.has_frame else "Waiting for video…")
+            self.preview_note.set_label("" if self.preview.has_frame else "Esperando vídeo…")
         else:
             self.preview.stop()
             self.picture.set_paintable(None)
             if not connected:
-                self.preview_note.set_label("The Kinect is not connected.")
+                self.preview_note.set_label("El Kinect no está conectado.")
             elif not active:
-                self.preview_note.set_label("Webcam is off.\nTurn it on to see the preview.")
+                self.preview_note.set_label("La webcam está apagada.\nEnciéndela para ver la vista previa.")
             else:
-                self.preview_note.set_label("Preview is off.")
+                self.preview_note.set_label("La vista previa está apagada.")
         self.refresh_audio()  # also routes the audio when the real output changes
         return True
 
@@ -849,7 +869,7 @@ class Window(Adw.ApplicationWindow):
             try:
                 result = systemctl(*args)
                 if result.returncode:
-                    GLib.idle_add(self._message, result.stderr.strip() or "Could not change the webcam service.")
+                    GLib.idle_add(self._message, result.stderr.strip() or "No se pudo cambiar el servicio de la webcam.")
             except OSError as exc:
                 GLib.idle_add(self._message, str(exc))
             GLib.idle_add(self._refresh_once)
@@ -915,31 +935,31 @@ class Window(Adw.ApplicationWindow):
             self.system_level_row.set_sensitive(ready and mix)
             self.audio_mode_row.set_selected(1 if mix else 0)
             if not ready:
-                self.audio_mode_row.set_subtitle("“Meet Mix” not found. Press Help for the PipeWire setup.")
-                self.audio_mic_row.set_subtitle("Unknown")
-                self.audio_out_row.set_subtitle("Unknown")
+                self.audio_mode_row.set_subtitle("No se encuentra «Meet Mix». Pulsa Ayuda para ver la configuración de PipeWire.")
+                self.audio_mic_row.set_subtitle("Desconocido")
+                self.audio_out_row.set_subtitle("Desconocido")
                 self.audio_out_icon.set_visible(False)
                 return False
-            self.audio_mode_row.set_subtitle("What the other people hear from you")
+            self.audio_mode_row.set_subtitle("Lo que oyen los demás de ti")
             self.mic_on_row.set_active(not state["mic_muted"])
             if MIC_STREAM not in self._audio_volume_sources:
                 self.mic_level_row.set_value(state["mic_percent"])
             if SHARE_STREAM not in self._audio_volume_sources:
                 self.system_level_row.set_value(state["share_percent"])
             if state["source_name"] == MIX_SOURCE:
-                self.audio_mic_row.set_subtitle("⚠ “Meet Mix” is the default microphone, which makes a loop. "
-                                                "Pick your real microphone in Settings → Sound.")
+                self.audio_mic_row.set_subtitle("⚠ «Meet Mix» es el micrófono por defecto y eso crea un bucle. "
+                                                "Elige tu micrófono real en Ajustes → Sonido.")
             else:
-                self.audio_mic_row.set_subtitle(state["source_desc"] or "None")
+                self.audio_mic_row.set_subtitle(state["source_desc"] or "Ninguno")
             if mix:
                 real = state["real_desc"]
                 self.audio_out_row.set_subtitle(
-                    f"Plays on “{real}” and is added to Meet Mix. It follows the output you choose in Settings → Sound. "
-                    "In Meet, set Speakers to that output (not Default) or people will hear themselves."
-                    if real else "No real audio output found.")
+                    f"Suena en «{real}» y se añade a Meet Mix. Sigue la salida que elijas en Ajustes → Sonido. "
+                    "En Meet pon los altavoces en esa salida (no en «Predeterminado») o los demás se oirán a sí mismos."
+                    if real else "No se encuentra ninguna salida de audio real.")
                 self.audio_out_icon.set_visible(True)
             else:
-                self.audio_out_row.set_subtitle(f"Plays normally on “{state['sink_desc'] or 'None'}”.")
+                self.audio_out_row.set_subtitle(f"Suena con normalidad en «{state['sink_desc'] or 'Ninguna'}».")
                 self.audio_out_icon.set_visible(False)
         finally:
             self._audio_syncing = False
@@ -995,12 +1015,12 @@ class Window(Adw.ApplicationWindow):
         try:
             save_audio_mode(mode)
         except (OSError, ValueError) as exc:
-            self._message(f"Mode changed, but could not save it: {exc}")
+            self._message(f"Modo cambiado, pero no se pudo guardar: {exc}")
         self.system_level_row.set_sensitive(mode == "mix")
         self._audio_retry_after = 0
-        hint = ("System sound now plays on your output and goes to Meet. In Meet, set Speakers to that output "
-                "(not Default), or people will hear themselves." if mode == "mix"
-                else "Microphone only: system sound plays normally again.")
+        hint = ("El sonido del sistema suena en tu salida y llega a Meet. En Meet pon los altavoces en esa salida "
+                "(no en «Predeterminado») o los demás se oirán a sí mismos." if mode == "mix"
+                else "Solo micro: el sonido del sistema vuelve a sonar con normalidad.")
         self._audio_do(lambda: reconcile_audio(mode), hint)
 
     def on_audio_mic_toggled(self, *_args):
@@ -1025,23 +1045,16 @@ class Window(Adw.ApplicationWindow):
 
     def on_audio_help(self, _button):
         dialog = Adw.AlertDialog(
-            heading="Audio for video calls",
-            body=("“Meet Mix” is a virtual microphone. In Google Meet → Settings → Audio, choose it as Microphone once.\n\n"
-                  "• Mic + system (default): Meet hears your microphone plus the system sound. The panel makes apps play "
-                  "into “Compartir en Meet”, which is mixed into Meet Mix and sent to your real output.\n"
-                  "• Mic only: Meet hears just your microphone and the system sound plays normally.\n\n"
-                  "Changing the output: pick Behringer, HDMI, Bluetooth… in Settings → Sound as usual. While this panel is "
-                  "open it follows your choice within a couple of seconds. Closed, the mix keeps working, but a new output "
-                  "is not added until you reopen it. After a restart everything starts normal and the mix returns when "
-                  "the panel opens.\n\n"
-                  "Avoid echo: in Meet → Settings → Audio set Speakers to your real output (for example HDMI), not "
-                  "“Default”. Otherwise the other people’s voices are mixed back in and they hear themselves.\n\n"
-                  "Only one app: use Mic only and, in the volume control (Playback tab), send just that app to "
-                  "“Compartir en Meet”.\n\n"
-                  "If the controls are disabled, the PipeWire files ~/.config/pipewire/pipewire.conf.d/meet-mix-*.conf "
-                  "are missing; restart PipeWire after restoring them."))
-        dialog.add_response("close", "Close")
-        dialog.add_response("mixer", "Open volume control")
+            heading="Audio para videollamadas",
+            body=("En Meet → Ajustes → Audio elige «Meet Mix» como micrófono (una sola vez).\n\n"
+                  "• Micro + sistema (por defecto): Meet oye tu micro y el sonido del sistema, que sigue sonando en la "
+                  "salida que elijas en Ajustes → Sonido. El panel la sigue mientras está abierto.\n"
+                  "• Solo micro: Meet oye solo tu micro y el sonido va normal.\n\n"
+                  "Para evitar el eco, en Meet pon los altavoces en tu salida real (HDMI, Behringer…), no en "
+                  "«Predeterminado».\n\n"
+                  "Si los controles están desactivados, faltan los archivos meet-mix-*.conf de PipeWire."))
+        dialog.add_response("close", "Cerrar")
+        dialog.add_response("mixer", "Abrir control de volumen")
         dialog.set_default_response("close")
         dialog.set_close_response("close")
 
@@ -1050,7 +1063,7 @@ class Window(Adw.ApplicationWindow):
                 try:
                     subprocess.Popen(["pavucontrol"])
                 except OSError as exc:
-                    self._message(f"Could not open the volume control: {exc}")
+                    self._message(f"No se pudo abrir el control de volumen: {exc}")
 
         dialog.connect("response", response)
         dialog.present(self)
@@ -1067,10 +1080,10 @@ class Window(Adw.ApplicationWindow):
                 error = str(exc)
             self._preset_entries = [None] + [("factory", name) for name in FACTORY_PRESETS]
             self._preset_entries += [("user", name) for name in self._preset_names]
-            labels = ["Choose a preset…"] + [f"{i:02d} · {name}" for i, name in enumerate(FACTORY_PRESETS, 1)]
-            labels += ["Saved · " + name for name in self._preset_names]
+            labels = ["Elige un preset…"] + [f"{i:02d} · {name}" for i, name in enumerate(FACTORY_PRESETS, 1)]
+            labels += ["Guardado · " + name for name in self._preset_names]
             self.preset_row.set_model(Gtk.StringList.new(labels))
-            self.preset_row.set_tooltip_text(error or "Choose a factory or saved preset to apply it immediately.")
+            self.preset_row.set_tooltip_text(error or "Elige un preset de fábrica o guardado para aplicarlo al instante.")
             self.preset_row.set_selected(self._preset_entries.index(("user", selected)) if selected in self._preset_names else 0)
         finally:
             self._preset_reloading = False
@@ -1086,7 +1099,7 @@ class Window(Adw.ApplicationWindow):
         self.next_preset_button.set_sensitive(0 <= index < last)
         personal = 0 < index <= last and self._preset_entries[index][0] == "user"
         self.delete_preset_button.set_sensitive(personal)
-        self.delete_preset_button.set_tooltip_text("Delete the selected personal preset" if personal else "Select a personal preset; factory presets cannot be deleted")
+        self.delete_preset_button.set_tooltip_text("Borrar el preset personal seleccionado" if personal else "Selecciona un preset personal; los de fábrica no se pueden borrar")
 
     def _step_preset(self, delta):
         index = self.preset_row.get_selected()
@@ -1102,9 +1115,9 @@ class Window(Adw.ApplicationWindow):
     def _update_theme_button(self):
         dark = self.theme_button.get_active()
         self.theme_icon.set_from_icon_name("weather-clear-night-symbolic" if dark else "weather-clear-symbolic")
-        self.theme_label.set_label("Night" if dark else "Day")
-        self.theme_button.set_tooltip_text("Switch to day mode" if dark else "Switch to night mode")
-        self.theme_button.update_property([Gtk.AccessibleProperty.LABEL], ["Night mode"])
+        self.theme_label.set_label("Noche" if dark else "Día")
+        self.theme_button.set_tooltip_text("Cambiar a modo día" if dark else "Cambiar a modo noche")
+        self.theme_button.update_property([Gtk.AccessibleProperty.LABEL], ["Modo noche"])
 
     def _sync_theme_from_manager(self, *_args):
         self._theme_syncing = True
@@ -1123,7 +1136,7 @@ class Window(Adw.ApplicationWindow):
         try:
             save_theme("dark" if dark else "light")
         except (OSError, ValueError) as exc:
-            self._message(f"Theme changed, but could not save preference: {exc}")
+            self._message(f"Tema cambiado, pero no se pudo guardar la preferencia: {exc}")
 
     def on_delete_preset(self, _button):
         index = self.preset_row.get_selected()
@@ -1132,10 +1145,10 @@ class Window(Adw.ApplicationWindow):
         origin, name = self._preset_entries[index]
         if origin != "user":
             return
-        dialog = Adw.AlertDialog(heading="Delete preset?",
-                                 body=f"Remove “{name}” from your saved presets? The current image will not change. A recovery copy will be kept.")
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("delete", "Delete preset")
+        dialog = Adw.AlertDialog(heading="¿Borrar el preset?",
+                                 body=f"¿Quitar «{name}» de tus presets guardados? La imagen actual no cambiará. Se conservará una copia de recuperación.")
+        dialog.add_response("cancel", "Cancelar")
+        dialog.add_response("delete", "Borrar preset")
         dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
@@ -1146,20 +1159,20 @@ class Window(Adw.ApplicationWindow):
             try:
                 delete_preset(name)
             except (OSError, ValueError) as exc:
-                self._message(f"Could not delete preset: {exc}")
+                self._message(f"No se pudo borrar el preset: {exc}")
                 return
             self._reload_presets()  # Placeholder only: do not load a neighbour or change the image.
-            self._message(f"Preset deleted: {name}")
+            self._message(f"Preset borrado: {name}")
 
         dialog.connect("response", response)
         dialog.present(self)
 
     def on_save_preset(self, _button):
-        entry = Gtk.Entry(placeholder_text="Preset name", activates_default=True)
-        dialog = Adw.AlertDialog(heading="Save preset", body="Save the current look, LUT, image and exposure settings.",
+        entry = Gtk.Entry(placeholder_text="Nombre del preset", activates_default=True)
+        dialog = Adw.AlertDialog(heading="Guardar preset", body="Guarda el estilo, la LUT, la imagen y la exposición actuales.",
                                  extra_child=entry)
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("save", "Save")
+        dialog.add_response("cancel", "Cancelar")
+        dialog.add_response("save", "Guardar")
         dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("save")
         dialog.set_close_response("cancel")
@@ -1175,7 +1188,7 @@ class Window(Adw.ApplicationWindow):
                 self._message(str(exc))
                 return
             self._reload_presets(name)
-            self._message(f"Preset saved: {name}")
+            self._message(f"Preset guardado: {name}")
 
         dialog.connect("response", response)
         dialog.present(self)
@@ -1190,13 +1203,13 @@ class Window(Adw.ApplicationWindow):
             look_ids = [i for i, _ in self._looks]
             lut_ids = [i for i, _ in self._luts]
             if cfg["look"] not in look_ids or cfg["lut_preset"] not in lut_ids + ["file"]:
-                raise ValueError("This preset uses a look or LUT unavailable in this version.")
+                raise ValueError("Este preset usa un estilo o una LUT que no están disponibles en esta versión.")
             if cfg["lut_preset"] == "file" and not Path(cfg["lut"]).is_file():
-                raise ValueError("The custom LUT file is missing. Restore it before loading this preset.")
+                raise ValueError("Falta el archivo de la LUT personalizada. Restáuralo antes de cargar este preset.")
             # Write once, after all validation; do not apply intermediate widget values.
             write_config(cfg)
         except (OSError, ValueError, KeyError) as exc:
-            self._message(f"Could not load preset: {exc}")
+            self._message(f"No se pudo cargar el preset: {exc}")
             return
         if self._apply_source:
             GLib.source_remove(self._apply_source)
@@ -1215,7 +1228,7 @@ class Window(Adw.ApplicationWindow):
                 row.set_active(bool(cfg[key]))
             self.look_row.set_selected(look_ids.index(cfg["look"]))
             if cfg["lut_preset"] == "file" and "file" not in lut_ids:
-                self._luts.append(("file", "Legacy saved grade"))
+                self._luts.append(("file", LUT_NAMES["file"]))
                 lut_ids.append("file")
                 self.lut_combo.set_model(Gtk.StringList.new([label for _, label in self._luts]))
             self.lut_combo.set_selected(lut_ids.index(cfg["lut_preset"]))
